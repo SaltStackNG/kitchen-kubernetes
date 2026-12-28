@@ -137,9 +137,12 @@ needing to configure any additional network login services. This uses the `rsync
 container in the pod and the `kitchen` volume. This does require `rsync` is also
 installed on your workstation (or where ever `kitchen` is running from).
 
-Downloads (for example the provisioner `downloads` option) also use rsync: each remote
-path is first copied with `cp -a` into a temporary directory on the `kitchen` volume
-inside the `default` container, fetched from there and then removed.
+The `rsync` container only shares the `kitchen` volume (`/tmp/kitchen`) with the
+`default` container. Uploads to other paths (for example the provisioner `uploads`
+option) are rsynced into a temporary directory on that volume and copied into place
+with `cp -a` inside the `default` container. Downloads work the other way round: each
+remote path is copied into a temporary directory on the volume and fetched from there.
+Temporary directories are removed afterwards.
 
 ## Systemd
 

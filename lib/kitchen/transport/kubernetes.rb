@@ -82,8 +82,23 @@ module Kitchen
         # (see Base::Connection#upload)
         def upload(locals, remote)
           return if locals.empty?
-          # Use rsync over kubectl exec to send files.
-          run_command(rsync_command + Array(locals) + ["#{options[:pod_id]}:#{remote}"])
+          # Use rsync over kubectl exec to send files. rsync runs in the
+          # sidecar, which only shares the kitchen volume with the default
+          # container, so other targets are staged there and copied into place.
+          remote = remote.to_s
+          if remote == SHARED_DIR || remote.start_with?("#{SHARED_DIR}/")
+            return run_command(rsync_command + Array(locals) + ["#{options[:pod_id]}:#{remote}"])
+          end
+          # rsync creates only the last path component, so stage directly
+          # under the shared directory.
+          staging = "#{SHARED_DIR}/.transfer-upload-#{SecureRandom.hex(8)}"
+          begin
+            run_command(rsync_command + Array(locals) + ["#{options[:pod_id]}:#{staging}/"])
+            target = Shellwords.escape(remote)
+            execute("mkdir -p #{target} && cp -a #{staging}/. #{target}/")
+          ensure
+            execute("rm -rf #{staging}")
+          end
         end
 
         # (see Base::Connection#download)

@@ -34,9 +34,17 @@ suites:
   # Explicit transport: must be kept and inherit kubectl settings from the driver.
   transport:
     name: kubernetes
-  # Exercises Connection#download; run.sh checks the file afterwards.
+  # Exercises Connection#upload outside /tmp/kitchen.
   provisioner:
+    uploads:
+      <%= File.expand_path('files/hello.txt', __dir__) %>: /etc/kitchen-upload
+    # Exercises Connection#download; run.sh checks the file afterwards.
     downloads:
       /srv/kitchen/testfile: <%= File.expand_path('.kitchen/downloads/testfile', __dir__) %>
+  verifier:
+    command: >-
+      test "$(cat /etc/kitchen-upload/hello.txt)" = uploaded &&
+      test "$(cat /srv/kitchen/testfile)" = "I am a teapot" &&
+      echo "verify ok (upload)"
   includes:
   - debian-12

@@ -170,5 +170,40 @@ RSpec.describe Kitchen::Transport::Kubernetes do
       transport_config[:rsync_rsh] = 'my-rsh'
       expect(rsh).to eq 'my-rsh'
     end
+
+    context 'to a path outside the shared volume' do
+      let(:calls) { [] }
+      let(:rsync_calls) { calls.select { |c| c.first == 'rsync' } }
+      let(:container_scripts) { calls.reject { |c| c.first == 'rsync' }.map(&:last) }
+
+      before { allow(connection).to receive(:run_command) { |cmd| calls << cmd } }
+
+      # The rsync sidecar only sees /tmp/kitchen, so the files are staged there
+      # and copied into place inside the default container.
+      it 'stages the files and copies them into place in the default container' do
+        connection.upload(['/local/a', '/local/b'], '/etc/my app')
+        staging = rsync_calls.first.last[%r{\Amypod:(/tmp/kitchen/\.transfer-upload-\h+)/\z}, 1]
+        expect(staging).not_to be_nil
+        expect(rsync_calls.first.last(3).first(2)).to eq ['/local/a', '/local/b']
+        expect(container_scripts).to eq [
+          "mkdir -p /etc/my\\ app && cp -a #{staging}/. /etc/my\\ app/",
+          "rm -rf #{staging}",
+        ]
+      end
+
+      it 'removes the staging directory even if rsync fails' do
+        allow(connection).to receive(:run_command) do |cmd|
+          calls << cmd
+          raise Kitchen::ShellOut::ShellCommandFailed, 'boom' if cmd.first == 'rsync'
+        end
+        expect { connection.upload(['/local/a'], '/etc/app') }.to raise_error(Kitchen::ShellOut::ShellCommandFailed)
+        expect(container_scripts).to match [start_with('rm -rf /tmp/kitchen/.transfer-upload-')]
+      end
+
+      it 'rsyncs directly into subdirectories of the shared volume' do
+        connection.upload(['/local/a'], '/tmp/kitchen/data')
+        expect(calls).to match [include('mypod:/tmp/kitchen/data')]
+      end
+    end
   end
 end
