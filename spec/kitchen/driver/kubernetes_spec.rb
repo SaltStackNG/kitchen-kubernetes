@@ -53,6 +53,29 @@ RSpec.describe Kitchen::Driver::Kubernetes do
     end
   end
 
+  describe 'InSpec integration' do
+    let(:driver_config) { {kubectl_command: '/opt/bin/kubectl', context: 'my-ctx'} }
+    let(:verifier) do
+      require 'kitchen/verifier/inspec'
+      Kitchen::Verifier::Inspec.new(common_config.merge(reporter: ['cli']))
+    end
+    subject(:runner_options) do
+      instance.verifier.send(:runner_options, instance.transport, {pod_id: 'mypod'}, 'centos-7', 'default')
+    end
+
+    it 'uses the kubernetes train backend for the pod' do
+      expect(runner_options).to include('backend' => 'kubernetes_hack', 'pod' => 'mypod', 'container' => 'default')
+    end
+
+    it 'passes the configured kubectl and context' do
+      expect(runner_options).to include('kubectl_path' => '/opt/bin/kubectl', 'context' => 'my-ctx')
+    end
+
+    it 'keeps the common kitchen-inspec options' do
+      expect(runner_options).to include(:backend_cache, 'reporter' => ['cli'])
+    end
+  end
+
   describe '#default_image' do
     it 'maps platform name to image:tag' do
       expect(instance.driver.default_image).to eq 'centos:7'
