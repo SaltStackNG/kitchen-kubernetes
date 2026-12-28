@@ -22,4 +22,8 @@ git_source(:github) {|repo_name| "https://github.com/#{repo_name}" }
 
 git "git@github.com:SaltStackNG/kitchen-multinode-core.git", branch: "main" do
   gem "kitchen-multinode-core"
+
+  group :development, :test do
+    gem "kitchen-multinode-contract-testing"
+  end
 end
