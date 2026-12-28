@@ -15,12 +15,12 @@
 #
 
 require 'erb'
+require 'etc'
 require 'json'
+require 'socket'
 
 require 'kitchen/driver/base'
-require 'kitchen/provisioner/chef_base'
 require 'kitchen/shell_out'
-require 'kitchen/verifier/busser'
 
 require 'kitchen/transport/kubernetes'
 require 'kitchen-kubernetes/helper'
@@ -107,7 +107,9 @@ module Kitchen
           instance.transport = Kitchen::Transport::Kubernetes.new(config)
           # Leave room for the possibility of other provisioners in the future,
           # but force some options we need.
-          if instance.provisioner.is_a?(Kitchen::Provisioner::ChefBase)
+          # Chef and Busser plugins are optional (Test Kitchen 3+ ships them
+          # as separate gems), so only touch them if they are loaded.
+          if defined?(Kitchen::Provisioner::ChefBase) && instance.provisioner.is_a?(Kitchen::Provisioner::ChefBase)
             instance.provisioner.send(:config).update(
               require_chef_omnibus: false,
               product_name: nil,
@@ -117,7 +119,7 @@ module Kitchen
           end
           # Ditto to the above, other verifiers will need their own hacks, but
           # this is a start at least.
-          if instance.verifier.is_a?(Kitchen::Verifier::Busser)
+          if defined?(Kitchen::Verifier::Busser) && instance.verifier.is_a?(Kitchen::Verifier::Busser)
             instance.verifier.send(:config).update(
               root_path: '/tmp/kitchen/verifier',
               sudo: false,

@@ -1,0 +1,61 @@
+#
+# Copyright 2017, Noah Kantrowitz
+#
+# Licensed under the Apache License, Version 2.0 (the "License");
+# you may not use this file except in compliance with the License.
+# You may obtain a copy of the License at
+#
+# http://www.apache.org/licenses/LICENSE-2.0
+#
+# Unless required by applicable law or agreed to in writing, software
+# distributed under the License is distributed on an "AS IS" BASIS,
+# WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+# See the License for the specific language governing permissions and
+# limitations under the License.
+#
+
+require 'kitchen/driver/kubernetes'
+require 'kitchen/provisioner/shell'
+require 'kitchen/verifier/shell'
+require 'tmpdir'
+
+RSpec.describe Kitchen::Driver::Kubernetes do
+  after { FileUtils.remove_entry(kitchen_root) }
+
+  let(:logged_output) { StringIO.new }
+  let(:logger) { Logger.new(logged_output) }
+  let(:kitchen_root) { Dir.mktmpdir }
+  let(:common_config) { {kitchen_root: kitchen_root, test_base_path: kitchen_root} }
+  let(:driver_config) { {} }
+  let(:driver) { described_class.new(common_config.merge(driver_config)) }
+  let(:provisioner) { Kitchen::Provisioner::Shell.new(common_config) }
+  let(:verifier) { Kitchen::Verifier::Shell.new(common_config) }
+  let(:platform) { Kitchen::Platform.new(name: 'centos-7') }
+  let(:suite) { Kitchen::Suite.new(name: 'default') }
+  let(:instance) do
+    Kitchen::Instance.new(
+      driver: driver,
+      transport: Kitchen::Transport::Base.new,
+      provisioner: provisioner,
+      verifier: verifier,
+      lifecycle_hooks: Kitchen::LifecycleHooks.new({}, state_file: nil),
+      logger: logger,
+      platform: platform,
+      suite: suite,
+      state_file: Kitchen::StateFile.new('/nonexistent', 'default-centos-7')
+    )
+  end
+
+  describe '#finalize_config!' do
+    it 'works with non-Chef provisioners and verifiers' do
+      instance
+      expect(instance.transport).to be_a(Kitchen::Transport::Kubernetes)
+    end
+  end
+
+  describe '#default_image' do
+    it 'maps platform name to image:tag' do
+      expect(instance.driver.default_image).to eq 'centos:7'
+    end
+  end
+end
