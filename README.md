@@ -48,8 +48,8 @@ driver:
 * `image` - Docker image for the main container in the pod, where Chef is run. *(default: based on the platform name and version)*
 * `init_system` - Init system to activate in the default container. See #systemd. *(default: nil)*
 * `kubectl_command` - Path to the `kubectl` command to use. *(default: kubectl)*
-* `namespace` - Namespace for the test pod. *(default: the kubeconfig context's namespace)*
-* `namespace_per_instance` - Create a dedicated namespace for each instance and delete it on destroy. Requires permission to create namespaces; cannot be combined with `namespace`. *(default: false)*
+* `namespace` - Where the test pods run, see [Namespaces](#namespaces). *(default: the kubeconfig context's namespace)*
+* `namespace_per_instance` - Deprecated, use `namespace: {mode: per_instance}`.
 * `pod_name` - Name of the generated pod. *(default: auto-generate)*
 * `pod_ready_timeout` - Seconds to wait for the pod to reach `Running` before failing. *(default: 600)*
 * `pod_template` - Path to the Erb template to create the pod. See [below](#pod). *(default: internal)*
@@ -57,6 +57,28 @@ driver:
 * `rsync_command` - Path to the `rsync` command to use. *(default: rsync)*
 * `rsync_image` - Docker image to use for the rsync container in the pod. *(default: kitchenkubernetes/rsync)*
 * `rsync_rsh` - Remote shell command rsync uses to reach the pod. *(default: auto-generated from `kubectl_command` and `context`)*
+
+## Namespaces
+
+```yaml
+driver:
+  name: kubernetes
+  namespace:
+    mode: shared        # shared (default) or per_instance
+    name: kitchen-ci    # shared only; omit to use the kubeconfig context's namespace
+```
+
+* `mode: shared` runs every instance in one existing namespace (`name`). Only the
+  pods and services an instance created are deleted on destroy.
+* `mode: per_instance` creates a namespace for each instance and deletes it, with
+  everything in it, on destroy or when create fails. This needs permission to create
+  and delete namespaces.
+
+`namespace: kitchen-ci` is short for `{mode: shared, name: kitchen-ci}`. Kitchen deep
+merges the common, platform and suite `driver` blocks, so settings of the other mode
+can be left over (for example a common `name` under a suite's `mode: per_instance`);
+they are ignored with a warning. Unknown settings or modes are rejected before anything
+is created.
 
 ## Chef Install
 
@@ -179,7 +201,7 @@ contract. Without a `topology` it creates one pod as before (published as node
 ```yaml
 driver:
   name: kubernetes
-  namespace_per_instance: true
+  namespace: {mode: per_instance}
   topology:
     controller: control
     nodes:
@@ -200,7 +222,7 @@ driver:
 * Nodes are containers: reboot, stop, start, snapshot and restore are not available,
   and the driver does not isolate the network of a stand.
 * Every resource is recorded in the Kitchen state as soon as it exists; destroy (or a
-  failed create) deletes them, or the whole namespace with `namespace_per_instance`.
+  failed create) deletes them, or the whole namespace with `mode: per_instance`.
 
 ## FAQ
 

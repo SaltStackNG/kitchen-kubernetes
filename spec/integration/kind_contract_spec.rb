@@ -27,7 +27,7 @@ RSpec.describe Kitchen::Driver::Kubernetes, 'live multi-node contract',
         driver: {
           name: 'kubernetes',
           context: ENV['KITCHEN_KUBERNETES_CONTEXT'],
-          namespace_per_instance: true,
+          namespace: {mode: 'per_instance'},
           pod_ready_timeout: 300,
           topology: {controller: 'control', nodes: {'control' => {}, 'node-a' => {}}},
         },

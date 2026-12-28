@@ -2,7 +2,9 @@
 driver:
   name: kubernetes
   context: kind-kitchen-k8s
-  namespace: kitchen-functional
+  namespace:
+    mode: shared
+    name: kitchen-functional
 
 provisioner:
   name: shell
@@ -29,8 +31,8 @@ suites:
 - name: default
 - name: isolated
   driver:
-    namespace: null
-    namespace_per_instance: true
+    # Merged with the common block: its name is ignored with a warning.
+    namespace: {mode: per_instance}
   # Explicit transport: must be kept and inherit kubectl settings from the driver.
   transport:
     name: kubernetes
@@ -50,8 +52,8 @@ suites:
   - debian-12
 - name: multinode
   driver:
-    namespace: null
-    namespace_per_instance: true
+    # Merged with the common block: its name is ignored with a warning.
+    namespace: {mode: per_instance}
     topology:
       controller: control
       nodes:

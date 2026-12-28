@@ -55,7 +55,9 @@ module Kitchen
       default_config :image_pull_secrets, nil
       default_config :init_system, nil
       default_config :kubectl_command, 'kubectl'
+      # A namespace name, or {mode: shared|per_instance, name:, prefix:}.
       default_config :namespace, nil
+      # Deprecated: use namespace: {mode: per_instance}.
       default_config :namespace_per_instance, false
       default_config :pod_ready_timeout, 600
       default_config :pod_template, File.expand_path('../pod.yaml.erb', __FILE__)
@@ -168,12 +170,13 @@ module Kitchen
             # https://github.com/chef/train/pull/205) through that hook.
             require 'kitchen/verifier/train_kubernetes_hack'
             _config = config # Because closure madness.
+            shared_namespace = kube_namespace
             instance.verifier.define_singleton_method(:runner_options_for_kubernetes) do |config_data|
               {
                 'backend' => 'kubernetes_hack',
                 'logger' => logger,
                 'pod' => config_data[:pod_id],
-                'namespace' => config_data[:namespace] || _config[:namespace],
+                'namespace' => config_data[:namespace] || shared_namespace,
                 'container' => 'default',
                 'kubectl_path' => _config[:kubectl_command],
                 'context' => _config[:context],
@@ -209,16 +212,98 @@ module Kitchen
         transport = instance.transport
         if transport.is_a?(Kitchen::Transport::Kubernetes)
           provided = transport.send(:provided_config)
-          inherited = Kitchen::Transport::Kubernetes::SHARED_SETTINGS.reject { |key| provided.key?(key) }
-                                                                     .to_h { |key| [key, config[key]] }
+          inherited = transport_settings.reject { |key, _| provided.key?(key) }
           transport.send(:config).update(inherited)
           # kitchen-multinode-core rebuilds a transport per node from the
           # provided configuration, so the inherited settings go there too.
           provided.update(inherited)
         elsif defined?(Kitchen::Transport::Ssh) && transport.is_a?(Kitchen::Transport::Ssh) && config[:replace_ssh_transport]
           debug('Replacing the ssh transport with kubernetes (set replace_ssh_transport: false to keep ssh)')
-          instance.transport = Kitchen::Transport::Kubernetes.new(config)
+          instance.transport = Kitchen::Transport::Kubernetes.new(transport_settings.merge(kitchen_settings))
         end
+      end
+
+      # Driver settings the Kubernetes transport shares, with the namespace
+      # resolved to a name.
+      #
+      # @return [Hash{Symbol => Object}]
+      def transport_settings
+        Kitchen::Transport::Kubernetes::SHARED_SETTINGS.to_h do |key|
+          [key, key == :namespace ? kube_namespace : config[key]]
+        end
+      end
+
+      def kitchen_settings
+        %i{kitchen_root test_base_path log_level}.select { |key| config.key?(key) }.to_h { |key| [key, config[key]] }
+      end
+
+      NAMESPACE_MODES = %w{shared per_instance}.freeze
+      NAMESPACE_KEYS = %w{mode name prefix}.freeze
+      # Settings that only apply to one mode.
+      NAMESPACE_MODE_KEYS = {'shared' => %w{name}, 'per_instance' => %w{prefix}}.freeze
+
+      # Namespace used by commands that do not name one: the shared namespace
+      # name, nil for the kubeconfig default or per_instance. Lenient, as it
+      # runs while Kitchen loads the configuration; create validates.
+      #
+      # @return [String, nil]
+      def kube_namespace
+        raw = config[:namespace]
+        return nil if config[:namespace_per_instance]
+        return raw if raw.is_a?(String)
+        return nil unless raw.is_a?(Hash)
+        settings = raw.to_h { |key, value| [key.to_s, value] }
+        name = settings['name']
+        settings.fetch('mode', 'shared').to_s == 'shared' && name.is_a?(String) ? name : nil
+      end
+
+      # Validated namespace settings with string keys: mode, name, prefix.
+      # Settings of the other mode (left over from Kitchen's deep merge of
+      # common, platform and suite configuration) are dropped with a warning.
+      #
+      # @return [Hash{String => Object}]
+      def namespace_settings
+        raw = config[:namespace]
+        legacy = config[:namespace_per_instance]
+        settings =
+          case raw
+          when nil then {}
+          when String
+            if legacy
+              raise UserError, 'namespace and namespace_per_instance are mutually exclusive: ' \
+                               'use namespace: {mode: per_instance} for a namespace per instance'
+            end
+            {'mode' => 'shared', 'name' => raw}
+          when Hash then raw.to_h { |key, value| [key.to_s, value] }
+          else
+            raise UserError, 'namespace must be a namespace name or a mapping with mode, name and prefix'
+          end
+        unknown = settings.keys - NAMESPACE_KEYS
+        raise UserError, "namespace has unknown settings: #{unknown.join(', ')} (known: #{NAMESPACE_KEYS.join(', ')})" unless unknown.empty?
+        if legacy
+          warn('namespace_per_instance is deprecated, use namespace: {mode: per_instance}')
+          if settings.key?('mode') && settings['mode'].to_s != 'per_instance'
+            raise UserError, "namespace_per_instance conflicts with namespace mode #{settings['mode']}"
+          end
+          settings['mode'] = 'per_instance'
+        end
+        settings['mode'] = settings.fetch('mode', 'shared').to_s
+        unless NAMESPACE_MODES.include?(settings['mode'])
+          raise UserError, "namespace mode must be one of #{NAMESPACE_MODES.join(', ')}"
+        end
+        %w{name prefix}.each do |key|
+          next if !settings.key?(key) || settings[key].nil? || settings[key].is_a?(String)
+          raise UserError, "namespace #{key} must be a string"
+        end
+        NAMESPACE_MODE_KEYS.each do |mode, keys|
+          next if mode == settings['mode']
+          keys.each do |key|
+            next unless settings.key?(key)
+            warn("namespace #{key} is ignored with mode #{settings['mode']} (it only applies to mode #{mode})")
+            settings.delete(key)
+          end
+        end
+        settings
       end
 
       # (see Base#create)
@@ -228,14 +313,11 @@ module Kitchen
         # Reject topologies and transports this driver cannot serve before
         # any resource exists.
         topology = multinode_preflight!
-        if config[:namespace_per_instance] && config[:namespace]
-          raise UserError, 'namespace and namespace_per_instance are mutually exclusive: ' \
-                           'namespace_per_instance creates its own namespace for each instance'
-        end
+        settings = namespace_settings
         chef_install? # Validate before creating anything.
         # Lock in our name with randomness and whatever.
         pod_id = config[:pod_name]
-        namespace = config[:namespace_per_instance] ? ensure_instance_namespace(pod_id, state) : config[:namespace]
+        namespace = settings['mode'] == 'per_instance' ? ensure_instance_namespace(pod_id, state) : settings['name']
         return create_stand(state, topology, namespace) if topology.multi_node?
         # Render the pod YAML and feed it to kubectl.
         pod_yaml = render_pod(pod_id)
@@ -478,9 +560,9 @@ module Kitchen
       def destroy(state)
         # Deleting an owned namespace removes the pod and anything else in it.
         return delete_instance_namespace(state) if state[:namespace_owned]
-        return delete_stand_resources(state, state[:namespace] || config[:namespace]) if state[:kubernetes_resources]
+        return delete_stand_resources(state, state[:namespace] || kube_namespace) if state[:kubernetes_resources]
         return unless state[:pod_id]
-        run_command(kubectl_command('delete', 'pod', state[:pod_id], '--now', namespace: state[:namespace] || config[:namespace]))
+        run_command(kubectl_command('delete', 'pod', state[:pod_id], '--now', namespace: state[:namespace] || kube_namespace))
         # Explicitly not waiting for the delete to finish, if k8s has problems
         # with deletes in the future, I can add a wait here.
       rescue ShellCommandFailed => ex

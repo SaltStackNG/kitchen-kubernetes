@@ -32,13 +32,20 @@ module KitchenKubernetes
       end
     end
 
+    # Namespace used when a command does not name one.
+    #
+    # @return [String, nil]
+    def kube_namespace
+      kube_options[:namespace]
+    end
+
     # Build a kubectl command line with the configured context and namespace.
     #
     # @param cmd [Array<String>] kubectl subcommand and arguments
     # @param namespace [String, nil] namespace override, defaults to the
     #   configured namespace (nil means kubeconfig's default)
     # @return [Array<String>]
-    def kubectl_command(*cmd, namespace: kube_options[:namespace])
+    def kubectl_command(*cmd, namespace: kube_namespace)
       out = [kube_options[:kubectl_command]]
       if kube_options[:context]
         out << '--context'

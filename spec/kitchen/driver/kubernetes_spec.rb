@@ -420,6 +420,104 @@ RSpec.describe Kitchen::Driver::Kubernetes do
     end
   end
 
+  describe 'namespace settings' do
+    let(:calls) { [] }
+    let(:state) { {} }
+    let(:warnings) { logged_output.string.lines.grep(/WARN/).join }
+
+    before do
+      instance
+      allow(driver).to receive(:sleep)
+      allow(driver).to receive(:run_command) { |*args| calls << [args[0], (args[1] || {})[:input]] }
+      allow(Mixlib::ShellOut).to receive(:new) { double('shellout', run_command: nil, error?: false, stdout: {status: {phase: 'Running'}}.to_json) }
+    end
+
+    def created_kinds
+      calls.filter_map { |_cmd, input| input && YAML.safe_load(input)['kind'] }
+    end
+
+    context 'with mode shared and a name' do
+      let(:driver_config) { {pod_name: 'mypod', pod_ready_timeout: 0, namespace: {mode: 'shared', name: 'ci'}} }
+
+      it 'creates the pod in that namespace' do
+        driver.create(state)
+        expect(calls.first[0]).to include('--namespace', 'ci', 'create')
+        expect(created_kinds).to eq ['Pod']
+        expect(state[:namespace]).to eq 'ci'
+      end
+
+      it 'gives the transport the namespace name' do
+        expect(instance.transport[:namespace]).to eq 'ci'
+      end
+    end
+
+    context 'with mode shared and no name' do
+      let(:driver_config) { {pod_name: 'mypod', pod_ready_timeout: 0, namespace: {mode: 'shared'}} }
+
+      it 'uses the kubeconfig default namespace' do
+        driver.create(state)
+        expect(calls.first[0]).not_to include('--namespace')
+      end
+    end
+
+    context 'with mode per_instance' do
+      let(:driver_config) { {pod_name: 'mypod', pod_ready_timeout: 0, namespace: {mode: 'per_instance'}} }
+
+      it 'creates and owns a namespace for the instance' do
+        driver.create(state)
+        expect(created_kinds).to eq %w{Namespace Pod}
+        expect(state).to include(namespace_owned: true)
+      end
+    end
+
+    context 'with the legacy namespace_per_instance option' do
+      let(:driver_config) { {pod_name: 'mypod', pod_ready_timeout: 0, namespace_per_instance: true} }
+
+      it 'still works and warns about the new form' do
+        driver.create(state)
+        expect(created_kinds).to eq %w{Namespace Pod}
+        expect(warnings).to include('namespace_per_instance', 'mode: per_instance')
+      end
+    end
+
+    context 'with settings of the other mode left over from merged configuration' do
+      let(:driver_config) { {pod_name: 'mypod', pod_ready_timeout: 0, namespace: {mode: 'shared', name: 'ci', prefix: 'team'}} }
+
+      it 'ignores them with a warning' do
+        driver.create(state)
+        expect(state[:namespace]).to eq 'ci'
+        expect(warnings).to include('prefix', 'ignored')
+      end
+    end
+
+    context 'with mode per_instance and a leftover name' do
+      let(:driver_config) { {pod_name: 'mypod', pod_ready_timeout: 0, namespace: {mode: 'per_instance', name: 'ci'}} }
+
+      it 'ignores the name with a warning' do
+        driver.create(state)
+        expect(state).to include(namespace_owned: true)
+        expect(state[:namespace]).not_to eq 'ci'
+        expect(warnings).to include('name', 'ignored')
+      end
+    end
+
+    {
+      'an unknown mode' => {mode: 'sometimes'},
+      'an unknown key' => {mode: 'shared', nmae: 'ci'},
+      'a non-string name' => {mode: 'shared', name: 42},
+      'a list' => ['ci'],
+    }.each do |what, value|
+      context "with #{what}" do
+        let(:driver_config) { {pod_name: 'mypod', pod_ready_timeout: 0, namespace: value} }
+
+        it 'is rejected before anything is created' do
+          expect { driver.create(state) }.to raise_error(Kitchen::UserError, /namespace/)
+          expect(calls).to be_empty
+        end
+      end
+    end
+  end
+
   describe 'system labels' do
     let(:calls) { [] }
     let(:manifests) do
