@@ -51,4 +51,7 @@ Gem::Specification.new do |spec|
 
   # Integration testing.
   spec.add_development_dependency 'kitchen-inspec', '>= 2.0', '< 4'
+  # Without a lower bound Bundler may pick inspec-core 4.x together with
+  # thor 1.5, which inspec-core 4.x cannot load.
+  spec.add_development_dependency 'inspec-core', '>= 5', '< 8'
 end
