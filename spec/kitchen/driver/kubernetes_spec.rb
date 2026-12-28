@@ -627,6 +627,100 @@ RSpec.describe Kitchen::Driver::Kubernetes do
     end
   end
 
+  describe 'user labels and annotations' do
+    let(:calls) { [] }
+    let(:state) { {} }
+    let(:namespace) { {mode: 'per_instance', labels: {'pod-security.kubernetes.io/enforce' => 'privileged'}, annotations: {'janitor/ttl' => '4h'}} }
+    let(:extra) { {} }
+    let(:driver_config) do
+      {pod_name: 'mypod', pod_ready_timeout: 0, namespace: namespace, topology: {nodes: {'a' => {}, 'b' => {}}},
+       labels: {'team' => 'salt', 'suite' => '%{suite}', 'enabled' => true},
+       annotations: {'ci/job' => 'job-%{instance}'}}.merge(extra)
+    end
+    let(:manifests) do
+      driver.create(state)
+      calls.filter_map { |_cmd, input| input && YAML.safe_load(input) }.group_by { |m| m['kind'] }
+    end
+    let(:warnings) { logged_output.string.lines.grep(/WARN/).join }
+
+    before do
+      instance
+      allow(driver).to receive(:sleep)
+      allow(driver).to receive(:run_command) { |*args| calls << [args[0], (args[1] || {})[:input]] }
+      allow(Mixlib::ShellOut).to receive(:new) { double('shellout', run_command: nil, error?: false, stdout: {status: {phase: 'Running'}}.to_json) }
+    end
+
+    def metadata(manifest, key)
+      manifest['metadata'][key] || {}
+    end
+
+    it 'puts the driver labels and annotations on every resource, with placeholders filled in' do
+      resources = manifests.values_at('Namespace', 'Service', 'Pod').flatten
+      expect(resources.size).to eq 4
+      resources.each do |resource|
+        expect(metadata(resource, 'labels')).to include('team' => 'salt', 'suite' => 'default', 'enabled' => 'true',
+                                                        'kitchen-kubernetes/managed-by' => 'kitchen-kubernetes')
+        expect(metadata(resource, 'annotations')).to include('ci/job' => 'job-default-centos-7')
+      end
+    end
+
+    it 'puts the namespace labels and annotations only on the namespace' do
+      expect(metadata(manifests['Namespace'].first, 'labels')).to include('pod-security.kubernetes.io/enforce' => 'privileged')
+      expect(metadata(manifests['Namespace'].first, 'annotations')).to include('janitor/ttl' => '4h')
+      (manifests['Pod'] + manifests['Service']).each do |resource|
+        expect(metadata(resource, 'labels')).not_to have_key('pod-security.kubernetes.io/enforce')
+        expect(metadata(resource, 'annotations')).not_to have_key('janitor/ttl')
+      end
+    end
+
+    it 'keeps the annotations the driver sets on pods' do
+      expect(metadata(manifests['Pod'].first, 'annotations')).to include('coderanger.net/kitchen-instance' => 'default-centos-7')
+    end
+
+    context 'with namespace labels in shared mode' do
+      let(:namespace) { {mode: 'shared', name: 'ci', labels: {'a' => 'b'}} }
+
+      it 'ignores them with a warning, as there is no namespace to label' do
+        expect(manifests).not_to have_key('Namespace')
+        expect(warnings).to include('namespace labels is ignored')
+      end
+    end
+
+    {
+      'the reserved label heritage' => {labels: {'heritage' => 'mine'}},
+      'a label in the reserved prefix' => {labels: {'kitchen-kubernetes/stand' => 'x'}},
+      'an annotation in the reserved prefix' => {annotations: {'kitchen-kubernetes/note' => 'x'}},
+      'an annotation the driver sets' => {annotations: {'coderanger.net/kitchen-instance' => 'x'}},
+    }.each do |what, settings|
+      context "with #{what}" do
+        let(:extra) { settings }
+
+        it 'is rejected before anything is created' do
+          expect { driver.create(state) }.to raise_error(Kitchen::UserError, /reserved/)
+          expect(calls).to be_empty
+        end
+      end
+    end
+
+    {
+      'an invalid label key' => {labels: {'bad key' => 'x'}},
+      'an invalid label value' => {labels: {'team' => 'not valid!'}},
+      'a label value too long after substitution' => {labels: {'team' => "#{'x' * 60}-%{instance}"}},
+      'an unknown placeholder' => {labels: {'team' => '%{owner}'}},
+      'a non-scalar value' => {annotations: {'note' => {'a' => 1}}},
+      'labels that are not a mapping' => {labels: ['team']},
+    }.each do |what, settings|
+      context "with #{what}" do
+        let(:extra) { settings }
+
+        it 'is rejected before anything is created' do
+          expect { driver.create(state) }.to raise_error(Kitchen::UserError, /label|annotation/)
+          expect(calls).to be_empty
+        end
+      end
+    end
+  end
+
   describe 'pod template' do
     let(:driver_config) { {pod_name: 'mypod', init_system: 'systemd', image_pull_policy: 'Always', image_pull_secrets: 'regcred'} }
     let(:pod) do

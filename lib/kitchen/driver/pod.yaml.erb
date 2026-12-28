@@ -19,11 +19,7 @@ kind: Pod
 metadata:
   name: <%= pod_id %>
   labels: <%= labels.to_json %>
-  annotations:
-    coderanger.net/kitchen-instance: <%= instance.name %>
-    coderanger.net/kitchen-platform: <%= instance.platform.name %>
-    coderanger.net/kitchen-created-by: <%= Etc.getlogin || 'unknown' %>
-    coderanger.net/kitchen-created-on: <%= Socket.gethostname %>
+  annotations: <%= annotations.to_json %>
 spec:
   <%- if service -%>
   hostname: <%= node.name %>

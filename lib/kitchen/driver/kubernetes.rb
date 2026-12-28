@@ -55,6 +55,9 @@ module Kitchen
       default_config :image_pull_secrets, nil
       default_config :init_system, nil
       default_config :kubectl_command, 'kubectl'
+      # Added to every created resource: namespace, pods and services.
+      default_config :labels, {}
+      default_config :annotations, {}
       # A namespace name, or {mode: shared|per_instance, name:, prefix:}.
       default_config :namespace, nil
       # Deprecated: use namespace: {mode: per_instance}.
@@ -242,9 +245,9 @@ module Kitchen
       MAX_NAMESPACE_PREFIX = 40
       NAMESPACE_PREFIX_PATTERN = /\A[a-z]([-a-z0-9]*[a-z0-9])?\z/.freeze
       NAMESPACE_MODES = %w{shared per_instance}.freeze
-      NAMESPACE_KEYS = %w{mode name prefix}.freeze
+      NAMESPACE_KEYS = %w{mode name prefix labels annotations}.freeze
       # Settings that only apply to one mode.
-      NAMESPACE_MODE_KEYS = {'shared' => %w{name}, 'per_instance' => %w{prefix}}.freeze
+      NAMESPACE_MODE_KEYS = {'shared' => %w{name}, 'per_instance' => %w{prefix labels annotations}}.freeze
 
       # Namespace used by commands that do not name one: the shared namespace
       # name, nil for the kubeconfig default or per_instance. Lenient, as it
@@ -261,7 +264,8 @@ module Kitchen
         settings.fetch('mode', 'shared').to_s == 'shared' && name.is_a?(String) ? name : nil
       end
 
-      # Validated namespace settings with string keys: mode, name, prefix.
+      # Validated namespace settings with string keys: mode, name, prefix,
+      # labels, annotations.
       # Settings of the other mode (left over from Kitchen's deep merge of
       # common, platform and suite configuration) are dropped with a warning.
       #
@@ -280,7 +284,7 @@ module Kitchen
             {'mode' => 'shared', 'name' => raw}
           when Hash then raw.to_h { |key, value| [key.to_s, value] }
           else
-            raise UserError, 'namespace must be a namespace name or a mapping with mode, name and prefix'
+            raise UserError, "namespace must be a namespace name or a mapping with #{NAMESPACE_KEYS.join(', ')}"
           end
         unknown = settings.keys - NAMESPACE_KEYS
         raise UserError, "namespace has unknown settings: #{unknown.join(', ')} (known: #{NAMESPACE_KEYS.join(', ')})" unless unknown.empty?
@@ -325,6 +329,7 @@ module Kitchen
         # any resource exists.
         topology = multinode_preflight!
         settings = namespace_settings
+        @user_metadata = user_metadata(settings)
         chef_install? # Validate before creating anything.
         # Lock in our name with randomness and whatever.
         pod_id = config[:pod_name]
@@ -375,19 +380,106 @@ module Kitchen
         labels
       end
 
+      # Annotations the driver puts on pods.
+      #
+      # @return [Hash{String => String}]
+      def system_annotations
+        {
+          'coderanger.net/kitchen-instance' => instance.name,
+          'coderanger.net/kitchen-platform' => instance.platform.name,
+          'coderanger.net/kitchen-created-by' => Etc.getlogin || 'unknown',
+          'coderanger.net/kitchen-created-on' => Socket.gethostname,
+        }
+      end
+
+      # Keys users cannot set because the driver owns them.
+      RESERVED_LABELS = %w{heritage}.freeze
+      RESERVED_ANNOTATION_PREFIXES = %w{coderanger.net/kitchen-}.freeze
+      LABEL_NAME_PATTERN = /\A[A-Za-z0-9]([-A-Za-z0-9_.]*[A-Za-z0-9])?\z/.freeze
+      DNS_SUBDOMAIN_PATTERN = /\A[a-z0-9]([-a-z0-9]*[a-z0-9])?(\.[a-z0-9]([-a-z0-9]*[a-z0-9])?)*\z/.freeze
+      PLACEHOLDER_PATTERN = /%\{([^}]*)\}/.freeze
+
+      # Validated user labels and annotations: the driver-wide ones go on every
+      # resource, the namespace ones only on a per-instance namespace.
+      #
+      # @return [Hash{Symbol => Hash{String => String}}]
+      def user_metadata(settings)
+        {
+          labels: user_map(config[:labels], 'labels', :label),
+          annotations: user_map(config[:annotations], 'annotations', :annotation),
+          namespace_labels: user_map(settings['labels'], 'namespace labels', :label),
+          namespace_annotations: user_map(settings['annotations'], 'namespace annotations', :annotation),
+        }
+      end
+
+      def user_map(raw, what, type)
+        return {} if raw.nil?
+        raise UserError, "#{what} must be a mapping of #{type} keys to values" unless raw.is_a?(Hash)
+        raw.to_h do |key, value|
+          key = key.to_s
+          raise UserError, "#{what}: #{key.inspect} is not a valid #{type} key" unless valid_metadata_key?(key)
+          if reserved_metadata_key?(key, type)
+            raise UserError, "#{what}: #{key} is reserved by kitchen-kubernetes (as are all keys starting with #{LABEL_PREFIX})"
+          end
+          unless [String, Numeric, TrueClass, FalseClass].any? { |klass| value.is_a?(klass) }
+            raise UserError, "#{what}: the value of #{key} must be a string, number or boolean"
+          end
+          value = fill_placeholders(value.to_s, what, key)
+          if type == :label && !(value.empty? || (value.length <= 63 && value =~ LABEL_NAME_PATTERN))
+            raise UserError, "#{what}: the value of #{key} is not a valid label value: at most 63 letters, digits, " \
+                             "'-', '_' and '.', starting and ending with a letter or digit"
+          end
+          [key, value]
+        end
+      end
+
+      # Label and annotation keys: [prefix/]name, prefix a DNS subdomain.
+      def valid_metadata_key?(key)
+        prefix, name = key.include?('/') ? key.split('/', 2) : [nil, key]
+        return false unless name.length <= 63 && name =~ LABEL_NAME_PATTERN
+        prefix.nil? || (prefix.length <= 253 && prefix =~ DNS_SUBDOMAIN_PATTERN)
+      end
+
+      def reserved_metadata_key?(key, type)
+        return true if key.start_with?(LABEL_PREFIX)
+        type == :label ? RESERVED_LABELS.include?(key) : RESERVED_ANNOTATION_PREFIXES.any? { |p| key.start_with?(p) }
+      end
+
+      def fill_placeholders(value, what, key)
+        values = {'instance' => instance.name, 'suite' => instance.suite.name, 'platform' => instance.platform.name}
+        value.gsub(PLACEHOLDER_PATTERN) do
+          values.fetch(Regexp.last_match(1)) do
+            raise UserError, "#{what}: the value of #{key} uses the unknown placeholder %{#{Regexp.last_match(1)}} " \
+                             "(known: #{values.keys.map { |name| "%{#{name}}" }.join(', ')})"
+          end
+        end
+      end
+
+      # User labels plus system labels for a created resource.
+      def resource_labels(**system)
+        user = @user_metadata ? @user_metadata[:labels] : {}
+        user.merge(system_labels(**system))
+      end
+
+      def resource_annotations(system = {})
+        user = @user_metadata ? @user_metadata[:annotations] : {}
+        user.merge(system)
+      end
+
       # Make a string a valid label value: at most 63 characters of
       # alphanumerics, '-', '_' and '.', starting and ending alphanumeric.
       def label_value(str)
         str.to_s.gsub(/[^A-Za-z0-9_.-]/, '-')[0, 63].gsub(/\A[^A-Za-z0-9]+|[^A-Za-z0-9]+\z/, '')
       end
 
-      # Render the pod template. Templates can use pod_id, image, labels and,
+      # Render the pod template. Templates can use pod_id, image, labels,
+      # annotations and,
       # for multi-node stands, node (topology node), stand_id, service and
       # resources, besides config and instance.
       #
       # @return [String] pod manifest
       def render_pod(pod_id, image: config[:image], node: nil, stand_id: nil, service: nil, resources: nil,
-                     labels: system_labels)
+                     labels: resource_labels, annotations: resource_annotations(system_annotations))
         tpl = ERB.new(File.read(config[:pod_template]), trim_mode: '-')
         tpl.filename = config[:pod_template]
         tpl.result(binding)
@@ -407,7 +499,7 @@ module Kitchen
           image = node.platform == instance.platform.name ? config[:image] : default_image(node.platform)
           manifest = render_pod(pod_id, image: image, node: node, stand_id: stand_id, service: service,
                                         resources: node_resources(node),
-                                        labels: system_labels(stand_id: stand_id, node: node.name))
+                                        labels: resource_labels(stand_id: stand_id, node: node.name))
           debug("Creating pod with YAML:\n#{manifest}\n")
           create_resource(state, namespace, "pod/#{pod_id}", manifest)
           [node, pod_id]
@@ -433,7 +525,7 @@ module Kitchen
         {
           apiVersion: 'v1',
           kind: 'Service',
-          metadata: {name: service, labels: system_labels(stand_id: stand_id)},
+          metadata: {name: service, labels: resource_labels(stand_id: stand_id), annotations: resource_annotations},
           spec: {
             clusterIP: 'None',
             # Nodes must resolve each other while they are still starting.
@@ -536,8 +628,9 @@ module Kitchen
           kind: 'Namespace',
           metadata: {
             name: name,
-            labels: system_labels,
-            annotations: {'coderanger.net/kitchen-instance' => instance.name},
+            labels: @user_metadata[:labels].merge(@user_metadata[:namespace_labels]).merge(system_labels),
+            annotations: @user_metadata[:annotations].merge(@user_metadata[:namespace_annotations])
+                                                     .merge('coderanger.net/kitchen-instance' => instance.name),
           },
         }
         run_command(kubectl_command('create', '--filename', '-', namespace: nil), input: manifest.to_json)

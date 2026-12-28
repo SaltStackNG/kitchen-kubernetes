@@ -47,6 +47,7 @@ driver:
 * `context` - Kubectl configuration context to use. *(default: current-context)*
 * `image` - Docker image for the main container in the pod, where Chef is run. *(default: based on the platform name and version)*
 * `init_system` - Init system to activate in the default container. See #systemd. *(default: nil)*
+* `labels` / `annotations` - Added to every resource the driver creates (namespace, pods, services), see [Labels and annotations](#labels-and-annotations). *(default: none)*
 * `kubectl_command` - Path to the `kubectl` command to use. *(default: kubectl)*
 * `namespace` - Where the test pods run, see [Namespaces](#namespaces). *(default: the kubeconfig context's namespace)*
 * `namespace_per_instance` - Deprecated, use `namespace: {mode: per_instance}`.
@@ -67,6 +68,8 @@ driver:
     mode: shared        # shared (default) or per_instance
     name: kitchen-ci    # shared only; omit to use the kubeconfig context's namespace
     prefix: kitchen     # per_instance only (default: kitchen)
+    labels: {pod-security.kubernetes.io/enforce: privileged}  # per_instance only
+    annotations: {janitor/ttl: 4h}                            # per_instance only
 ```
 
 * `mode: shared` runs every instance in one existing namespace (`name`). Only the
@@ -82,6 +85,30 @@ merges the common, platform and suite `driver` blocks, so settings of the other 
 can be left over (for example a common `name` under a suite's `mode: per_instance`);
 they are ignored with a warning. Unknown settings or modes are rejected before anything
 is created.
+
+## Labels and annotations
+
+```yaml
+driver:
+  name: kubernetes
+  labels:
+    team: salt
+    kitchen-suite: "%{suite}"
+  annotations:
+    example.com/ci-job: "<%= ENV['CI_JOB_ID'] %>"
+```
+
+`labels` and `annotations` go on every resource the driver creates; `namespace.labels`
+and `namespace.annotations` only on a per-instance namespace (for example Pod Security
+Admission or service mesh injection settings). Values may use `%{instance}`, `%{suite}`
+and `%{platform}`; strings, numbers and booleans are accepted. Keys and label values are
+checked against the Kubernetes rules before anything is created.
+
+The driver always sets its own labels, which it uses to find and clean up resources:
+`kitchen-kubernetes/managed-by`, `kitchen-kubernetes/instance`, `heritage` and, for
+multi-node stands, `kitchen-kubernetes/stand` and `kitchen-kubernetes/node`. Keys in the
+`kitchen-kubernetes/` prefix, `heritage` and the `coderanger.net/kitchen-*` annotations
+are reserved: setting them is a configuration error.
 
 ## Chef Install
 

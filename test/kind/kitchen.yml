@@ -5,6 +5,11 @@ driver:
   namespace:
     mode: shared
     name: kitchen-functional
+  labels:
+    team: salt
+    kitchen-suite: "%{suite}"
+  annotations:
+    example.com/ci-job: local
 
 provisioner:
   name: shell
@@ -32,7 +37,10 @@ suites:
 - name: isolated
   driver:
     # Merged with the common block: its name is ignored with a warning.
-    namespace: {mode: per_instance}
+    namespace:
+      mode: per_instance
+      labels: {pod-security.kubernetes.io/enforce: privileged}
+      annotations: {example.com/ttl: 1h}
   # Explicit transport: must be kept and inherit kubectl settings from the driver.
   transport:
     name: kubernetes

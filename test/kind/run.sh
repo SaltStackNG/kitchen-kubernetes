@@ -15,6 +15,15 @@ kubectl --context "kind-$CLUSTER" create namespace kitchen-functional --dry-run=
   | kubectl --context "kind-$CLUSTER" apply -f -
 cleanup() { [ -n "${KEEP_CLUSTER:-}" ] || kind delete cluster --name "$CLUSTER" --kubeconfig "$KUBECONFIG"; }
 trap cleanup EXIT
+# Labels and annotations reach the API server.
+if [ -z "$*" ] || echo "$*" | grep -q isolated; then
+  KITCHEN_YAML=kitchen.yml bundle exec kitchen create isolated-debian-12 >/dev/null
+  ns=$(kubectl --context "kind-$CLUSTER" get ns -l kitchen-kubernetes/instance=isolated-debian-12 -o name)
+  test "$(kubectl --context "kind-$CLUSTER" get "$ns" -o jsonpath='{.metadata.labels.pod-security\.kubernetes\.io/enforce}/{.metadata.labels.team}/{.metadata.annotations.example\.com/ttl}')" = privileged/salt/1h
+  test "$(kubectl --context "kind-$CLUSTER" -n "${ns#namespace/}" get pods -o jsonpath='{.items[0].metadata.labels.kitchen-suite}/{.items[0].metadata.annotations.example\.com/ci-job}')" = isolated/local
+  KITCHEN_YAML=kitchen.yml bundle exec kitchen destroy isolated-debian-12 >/dev/null
+  echo "metadata ok"
+fi
 # Live kitchen-multinode-core contract checks of the driver.
 KITCHEN_KUBERNETES_CONTEXT="kind-$CLUSTER" bundle exec rspec ../../spec/integration
 rm -rf .kitchen/downloads
