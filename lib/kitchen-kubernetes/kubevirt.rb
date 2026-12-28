@@ -14,6 +14,7 @@
 # limitations under the License.
 #
 
+require 'digest'
 require 'fileutils'
 require 'json'
 require 'open3'
@@ -95,10 +96,12 @@ module KitchenKubernetes
       key = state[:ssh_key]
       state[:kubernetes_resources] ||= []
       # The VMI refers to both Secrets, so they come first.
-      create_resource(state, namespace, "secrets/#{name}-ssh",
-                      JSON.generate(vm_secret_manifest("#{name}-ssh", 'key' => File.read("#{key}.pub").strip)))
-      create_resource(state, namespace, "secrets/#{name}-cloudinit",
-                      JSON.generate(vm_secret_manifest("#{name}-cloudinit", 'userdata' => vm_user_data(settings))))
+      key_secret = vm_secret_name(name, 'ssh')
+      cloudinit_secret = vm_secret_name(name, 'cloudinit')
+      create_resource(state, namespace, "secrets/#{key_secret}",
+                      JSON.generate(vm_secret_manifest(key_secret, 'key' => File.read("#{key}.pub").strip)))
+      create_resource(state, namespace, "secrets/#{cloudinit_secret}",
+                      JSON.generate(vm_secret_manifest(cloudinit_secret, 'userdata' => vm_user_data(settings))))
       vmi = JSON.parse(create_resource(state, namespace, "#{VMI_RESOURCE}/#{name}",
                                        JSON.generate(vmi_manifest(name, node, settings)),
                                        output: true))
@@ -145,11 +148,11 @@ module KitchenKubernetes
         'networks' => [{'name' => 'default', 'pod' => {}}],
         'volumes' => [
           {'name' => 'root', 'containerDisk' => container_disk(container_disk_for(node.platform))},
-          {'name' => 'cloudinit', 'cloudInitNoCloud' => {'secretRef' => {'name' => "#{name}-cloudinit"}}},
+          {'name' => 'cloudinit', 'cloudInitNoCloud' => {'secretRef' => {'name' => vm_secret_name(name, 'cloudinit')}}},
         ],
         'accessCredentials' => [{
           'sshPublicKey' => {
-            'source' => {'secret' => {'secretName' => "#{name}-ssh"}},
+            'source' => {'secret' => {'secretName' => vm_secret_name(name, 'ssh')}},
             'propagationMethod' => key_propagation(settings),
           },
         }],
@@ -174,6 +177,21 @@ module KitchenKubernetes
     def key_propagation(settings)
       method = KEY_PROPAGATIONS.fetch(settings['ssh_key_propagation'])
       {method => method == 'qemuGuestAgent' ? {'users' => [settings['username']]} : {}}
+    end
+
+    # KubeVirt names the launcher pod volume of an access credentials Secret
+    # <secret>-access-cred, which must fit a 63 character DNS label.
+    MAX_SECRET_NAME = 63 - '-access-cred'.length
+
+    # Name of one of a VM's Secrets: <vm>-<purpose>, or, when that is too
+    # long, the start of the VM name plus a hash of all of it, which keeps
+    # VMs whose long names share a prefix apart.
+    def vm_secret_name(name, purpose)
+      plain = "#{name}-#{purpose}"
+      return plain if plain.length <= MAX_SECRET_NAME
+      digest = Digest::SHA256.hexdigest(name)[0, 8]
+      room = MAX_SECRET_NAME - digest.length - purpose.length - 2
+      "#{name[0, room].sub(/-+\z/, '')}-#{digest}-#{purpose}"
     end
 
     def vm_secret_manifest(name, data)

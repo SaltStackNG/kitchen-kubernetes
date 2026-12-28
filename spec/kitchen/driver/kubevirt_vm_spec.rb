@@ -260,6 +260,31 @@ RSpec.describe Kitchen::Driver::Kubernetes, 'KubeVirt VM nodes' do
     end
   end
 
+  context 'with a long VM name' do
+    let(:long_name) { 'defaultdebian1330085-someuser-somehostname-tr2cgaqq' + 'x' * 9 }
+    let(:extra) { {pod_name: long_name} }
+
+    # KubeVirt names the launcher pod volume of a key Secret
+    # <secret>-access-cred, and volume names have at most 63 characters.
+    it 'keeps the key Secret name short enough for KubeVirt' do
+      driver.create(state)
+      secret = vmi['spec']['accessCredentials'].first['sshPublicKey']['source']['secret']['secretName']
+      expect("#{secret}-access-cred".length).to be <= 63
+      expect(secrets).to have_key(secret)
+      cloudinit = vmi['spec']['volumes'].find { |v| v['name'] == 'cloudinit' }['cloudInitNoCloud']['secretRef']['name']
+      expect(secrets).to have_key(cloudinit)
+      expect(deleted).to be_empty
+    end
+
+    it 'gives VMs with the same long prefix different Secrets' do
+      names = %w{a b}.map do |suffix|
+        name = long_name[0..-2] + suffix
+        driver.send(:vm_secret_name, name, 'ssh')
+      end
+      expect(names.uniq.size).to eq 2
+    end
+  end
+
   it 'does nothing when the VM already exists' do
     driver.create(state)
     created.clear
