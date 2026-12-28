@@ -886,6 +886,32 @@ RSpec.describe Kitchen::Driver::Kubernetes do
       end
     end
 
+    context 'with only a containerDisk for the platform' do
+      let(:driver_config) { {pod_name: 'mypod', pod_ready_timeout: 0, images: {'centos-7' => {'containerDisk' => 'registry.example.org/centos-disk:7'}}} }
+
+      it 'still guesses the container image for pods' do
+        expect(images).to eq('default' => 'centos:7')
+      end
+    end
+
+    describe '#container_disk_for' do
+      let(:driver_config) do
+        {images: {'debian-13' => {'oci' => 'debian:13', 'containerDisk' => 'registry.example.org/debian-disk:13'},
+                  'ubuntu-24.04' => 'ubuntu:24.04'}}
+      end
+
+      it 'uses the containerDisk of the platform' do
+        instance
+        expect(driver.container_disk_for('debian-13')).to eq 'registry.example.org/debian-disk:13'
+      end
+
+      it 'falls back to quay.io/containerdisks/<name>:<version>' do
+        instance
+        expect(driver.container_disk_for('ubuntu-24.04')).to eq 'quay.io/containerdisks/ubuntu:24.04'
+        expect(driver.container_disk_for('fedora-41')).to eq 'quay.io/containerdisks/fedora:41'
+      end
+    end
+
     context 'with an explicit image' do
       let(:driver_config) { {pod_name: 'mypod', pod_ready_timeout: 0, image: 'mine:1', images: {'centos-7' => 'other:7'}} }
 
@@ -911,7 +937,9 @@ RSpec.describe Kitchen::Driver::Kubernetes do
     {
       'a list' => ['centos:7'],
       'an empty image' => {'centos-7' => ''},
-      'an unknown form' => {'centos-7' => {'containerDisk' => 'x'}},
+      'an unknown form' => {'centos-7' => {'disk' => 'x'}},
+      'an empty containerDisk' => {'centos-7' => {'containerDisk' => ''}},
+      'an empty mapping' => {'centos-7' => {}},
       'extra keys' => {'centos-7' => {'oci' => 'x', 'pull' => 'always'}},
     }.each do |what, value|
       context "with #{what}" do

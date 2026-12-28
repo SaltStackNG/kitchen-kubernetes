@@ -53,7 +53,8 @@ module Kitchen
       # Check RBAC permissions with kubectl auth can-i before creating anything.
       default_config :check_permissions, true
       default_config :context, nil
-      # Platform name => image, as a string or {oci: image}.
+      # Platform name => image, as a string (container image) or
+      # {oci: container image, containerDisk: KubeVirt containerDisk}.
       default_config :images, {}
       default_config :image_pull_policy, nil
       default_config :image_pull_secrets, nil
@@ -132,9 +133,18 @@ module Kitchen
       # @param platform [String]
       # @return [String]
       def image_for(platform)
-        entry = image_entry(platform)
-        entry = entry.to_h { |key, value| [key.to_s, value] }['oci'] if entry.is_a?(Hash)
-        entry.is_a?(String) && !entry.empty? ? entry : default_image(platform)
+        image = image_entry(platform, 'oci')
+        image.is_a?(String) && !image.empty? ? image : default_image(platform)
+      end
+
+      # containerDisk for a platform's VMs: its entry in images, else
+      # quay.io/containerdisks/<name>:<version>.
+      #
+      # @param platform [String]
+      # @return [String]
+      def container_disk_for(platform)
+        disk = image_entry(platform, 'containerDisk')
+        disk.is_a?(String) && !disk.empty? ? disk : "quay.io/containerdisks/#{default_image(platform)}"
       end
 
       # Longest node name that still fits a pod name with the stand suffix.
@@ -439,21 +449,30 @@ module Kitchen
         raise UserError, "kubectl auth can-i #{verb} #{resource} failed: #{cmd.stderr.strip}"
       end
 
-      def image_entry(platform)
+      IMAGE_KINDS = %w{oci containerDisk}.freeze
+
+      # One kind of image (oci or containerDisk) from the images entry of a
+      # platform; a plain string entry is the oci image.
+      def image_entry(platform, kind)
         images = config[:images]
         return nil unless images.is_a?(Hash)
-        images.fetch(platform) { images[platform.to_sym] }
+        entry = images.fetch(platform) { images[platform.to_sym] }
+        return kind == 'oci' ? entry : nil unless entry.is_a?(Hash)
+        entry.to_h { |key, value| [key.to_s, value] }[kind]
       end
 
-      # Each images entry is a non-empty string or {oci: non-empty string}.
+      # Each images entry is a non-empty string or a mapping with oci and/or
+      # containerDisk set to non-empty strings.
       def validate_images!
         images = config[:images]
         raise UserError, 'images must be a mapping of platform names to images' unless images.is_a?(Hash)
         images.each do |platform, entry|
-          entry = entry.to_h { |key, value| [key.to_s, value] } if entry.is_a?(Hash)
-          image = entry.is_a?(Hash) && entry.keys == ['oci'] ? entry['oci'] : entry
-          next if image.is_a?(String) && !image.empty?
-          raise UserError, "images: the entry for #{platform} must be an image name or {oci: image name}"
+          next if entry.is_a?(String) && !entry.empty?
+          entry = entry.is_a?(Hash) ? entry.to_h { |key, value| [key.to_s, value] } : {}
+          next if !entry.empty? && (entry.keys - IMAGE_KINDS).empty? &&
+                  entry.values.all? { |image| image.is_a?(String) && !image.empty? }
+          raise UserError, "images: the entry for #{platform} must be an image name or a mapping " \
+                           'with oci and/or containerDisk image names'
         end
       end
 

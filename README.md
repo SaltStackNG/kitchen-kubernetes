@@ -53,7 +53,7 @@ driver:
 * `chef_version` - Version of the Chef data image to use. *(default: latest)*
 * `context` - Kubectl configuration context to use. *(default: current-context)*
 * `image` - Image for the main container of the instance's pod. *(default: from `images`, else based on the platform name and version)*
-* `images` - Images by platform name, as `image:tag` or `{oci: image:tag}`; also used for multi-node nodes with their own `platform`. *(default: none)*
+* `images` - Images by platform name, as `image:tag` or `{oci: image:tag, containerDisk: image:tag}` (`containerDisk` for KubeVirt VMs, falling back to `quay.io/containerdisks/<name>:<version>`); also used for multi-node nodes with their own `platform`. *(default: none)*
 * `init_system` - Init system to activate in the default container. See #systemd. *(default: nil)*
 * `labels` / `annotations` - Added to every resource the driver creates (namespace, pods, services), see [Labels and annotations](#labels-and-annotations). *(default: none)*
 * `kubectl_command` - Path to the `kubectl` command to use. *(default: kubectl)*
