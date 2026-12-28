@@ -216,7 +216,7 @@ RSpec.describe Kitchen::Driver::Kubernetes do
         driver.create(state)
         ns_cmd, ns_yaml = calls[0]
         expect(ns_cmd).to include('create', '--filename', '-')
-        expect(YAML.safe_load(ns_yaml)).to include('kind' => 'Namespace', 'metadata' => include('name' => 'mypod', 'labels' => {'heritage' => 'kitchen-kubernetes'}))
+        expect(YAML.safe_load(ns_yaml)).to include('kind' => 'Namespace', 'metadata' => include('name' => 'mypod', 'labels' => include('heritage' => 'kitchen-kubernetes')))
         expect(calls[1][0]).to include('--namespace', 'mypod', 'create')
         expect(state).to include(pod_id: 'mypod', namespace: 'mypod', namespace_owned: true)
       end
@@ -416,6 +416,63 @@ RSpec.describe Kitchen::Driver::Kubernetes do
         instance
         expect(driver).not_to receive(:run_command)
         expect { driver.create({}) }.to raise_error(Kitchen::UserError, /kubernetes_exec/)
+      end
+    end
+  end
+
+  describe 'system labels' do
+    let(:calls) { [] }
+    let(:manifests) do
+      instance
+      allow(driver).to receive(:sleep)
+      allow(driver).to receive(:run_command) { |*args| calls << (args[1] || {})[:input] }
+      allow(Mixlib::ShellOut).to receive(:new) { double('shellout', run_command: nil, error?: false, stdout: {status: {phase: 'Running'}}.to_json) }
+      state = {}
+      driver.create(state)
+      calls.compact.map { |input| YAML.safe_load(input) }.group_by { |m| m['kind'] }.merge('state' => state)
+    end
+    let(:base_labels) do
+      {
+        'heritage' => 'kitchen-kubernetes',
+        'kitchen-kubernetes/managed-by' => 'kitchen-kubernetes',
+        'kitchen-kubernetes/instance' => 'default-centos-7',
+      }
+    end
+
+    def labels(manifest)
+      manifest['metadata']['labels']
+    end
+
+    context 'for a single pod in its own namespace' do
+      let(:driver_config) { {pod_name: 'mypod', pod_ready_timeout: 0, namespace_per_instance: true} }
+
+      it 'marks the namespace and the pod' do
+        expect(labels(manifests['Namespace'].first)).to eq base_labels
+        expect(labels(manifests['Pod'].first)).to eq base_labels
+      end
+    end
+
+    context 'for a multi-node stand' do
+      let(:driver_config) { {pod_name: 'mypod', pod_ready_timeout: 0, topology: {nodes: {'a' => {}, 'b' => {}}}} }
+
+      it 'marks the service and every pod with the stand, and pods with their node' do
+        stand = manifests['state'][:kubernetes_stand_id]
+        expect(labels(manifests['Service'].first)).to eq base_labels.merge('kitchen-kubernetes/stand' => stand)
+        expect(manifests['Pod'].map { |pod| labels(pod) }).to contain_exactly(
+          base_labels.merge('kitchen-kubernetes/stand' => stand, 'kitchen-kubernetes/node' => 'a'),
+          base_labels.merge('kitchen-kubernetes/stand' => stand, 'kitchen-kubernetes/node' => 'b')
+        )
+      end
+    end
+
+    context 'with an instance name that is not a valid label value' do
+      let(:suite) { Kitchen::Suite.new(name: 'x' * 70) }
+      let(:driver_config) { {pod_name: 'mypod', pod_ready_timeout: 0} }
+
+      it 'stores a valid, shortened label value' do
+        value = labels(manifests['Pod'].first)['kitchen-kubernetes/instance']
+        expect(value.length).to be <= 63
+        expect(value).to match(/\A[a-z0-9]([-a-z0-9_.]*[a-z0-9])?\z/i)
       end
     end
   end

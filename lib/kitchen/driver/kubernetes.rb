@@ -258,12 +258,38 @@ module Kitchen
 
       private
 
-      # Render the pod template. Templates can use pod_id, image and, for
-      # multi-node stands, node (topology node), stand_id, service and
+      # Label value and key prefix of the labels this driver manages.
+      MANAGED_BY = 'kitchen-kubernetes'.freeze
+      LABEL_PREFIX = 'kitchen-kubernetes/'.freeze
+
+      # Labels on every resource the driver creates, used to find and clean
+      # them up. heritage is kept for resources created by older versions.
+      #
+      # @return [Hash{String => String}]
+      def system_labels(stand_id: nil, node: nil)
+        labels = {
+          'heritage' => MANAGED_BY,
+          "#{LABEL_PREFIX}managed-by" => MANAGED_BY,
+          "#{LABEL_PREFIX}instance" => label_value(instance.name),
+        }
+        labels["#{LABEL_PREFIX}stand"] = stand_id if stand_id
+        labels["#{LABEL_PREFIX}node"] = node if node
+        labels
+      end
+
+      # Make a string a valid label value: at most 63 characters of
+      # alphanumerics, '-', '_' and '.', starting and ending alphanumeric.
+      def label_value(str)
+        str.to_s.gsub(/[^A-Za-z0-9_.-]/, '-')[0, 63].gsub(/\A[^A-Za-z0-9]+|[^A-Za-z0-9]+\z/, '')
+      end
+
+      # Render the pod template. Templates can use pod_id, image, labels and,
+      # for multi-node stands, node (topology node), stand_id, service and
       # resources, besides config and instance.
       #
       # @return [String] pod manifest
-      def render_pod(pod_id, image: config[:image], node: nil, stand_id: nil, service: nil, resources: nil)
+      def render_pod(pod_id, image: config[:image], node: nil, stand_id: nil, service: nil, resources: nil,
+                     labels: system_labels)
         tpl = ERB.new(File.read(config[:pod_template]), trim_mode: '-')
         tpl.filename = config[:pod_template]
         tpl.result(binding)
@@ -282,7 +308,8 @@ module Kitchen
           pod_id = "#{node.name}-#{stand_id}"
           image = node.platform == instance.platform.name ? config[:image] : default_image(node.platform)
           manifest = render_pod(pod_id, image: image, node: node, stand_id: stand_id, service: service,
-                                        resources: node_resources(node))
+                                        resources: node_resources(node),
+                                        labels: system_labels(stand_id: stand_id, node: node.name))
           debug("Creating pod with YAML:\n#{manifest}\n")
           create_resource(state, namespace, "pod/#{pod_id}", manifest)
           [node, pod_id]
@@ -308,12 +335,12 @@ module Kitchen
         {
           apiVersion: 'v1',
           kind: 'Service',
-          metadata: {name: service, labels: {heritage: 'kitchen-kubernetes', 'kitchen-kubernetes/stand' => stand_id}},
+          metadata: {name: service, labels: system_labels(stand_id: stand_id)},
           spec: {
             clusterIP: 'None',
             # Nodes must resolve each other while they are still starting.
             publishNotReadyAddresses: true,
-            selector: {'kitchen-kubernetes/stand' => stand_id},
+            selector: {"#{LABEL_PREFIX}stand" => stand_id},
           },
         }
       end
@@ -400,7 +427,7 @@ module Kitchen
           kind: 'Namespace',
           metadata: {
             name: name,
-            labels: {heritage: 'kitchen-kubernetes'},
+            labels: system_labels,
             annotations: {'coderanger.net/kitchen-instance' => instance.name},
           },
         }

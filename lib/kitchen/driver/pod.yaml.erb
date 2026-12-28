@@ -18,12 +18,7 @@ apiVersion: v1
 kind: Pod
 metadata:
   name: <%= pod_id %>
-  labels:
-    heritage: kitchen-kubernetes
-    <%- if stand_id -%>
-    kitchen-kubernetes/stand: <%= stand_id %>
-    kitchen-kubernetes/node: <%= node.name %>
-    <%- end -%>
+  labels: <%= labels.to_json %>
   annotations:
     coderanger.net/kitchen-instance: <%= instance.name %>
     coderanger.net/kitchen-platform: <%= instance.platform.name %>
