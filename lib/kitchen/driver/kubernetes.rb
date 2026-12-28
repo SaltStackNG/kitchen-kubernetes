@@ -153,7 +153,7 @@ module Kitchen
         # Lock in our name with randomness and whatever.
         pod_id = config[:pod_name]
         # Render the pod YAML and feed it to kubectl.
-        tpl = ERB.new(IO.read(config[:pod_template]), 0, '-')
+        tpl = ERB.new(File.read(config[:pod_template]), trim_mode: '-')
         tpl.filename = config[:pod_template]
         pod_yaml = tpl.result(binding)
         debug("Creating pod with YAML:\n#{pod_yaml}\n")

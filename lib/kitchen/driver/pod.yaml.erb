@@ -40,7 +40,7 @@ spec:
   containers:
   - name: default
     image: <%= config[:image] %>
-    <%- if config[:image_pull_policy] %>
+    <%- if config[:image_pull_policy] -%>
     imagePullPolicy: <%= config[:image_pull_policy] %>
     <%- end -%>
     <%- if config[:init_system] == 'systemd' -%>
@@ -82,7 +82,7 @@ spec:
       medium: Memory
   - name: systemd-run
     emptyDir:
-      medium:
+      medium: Memory
   - name: systemd-lock
     emptyDir:
       medium: Memory

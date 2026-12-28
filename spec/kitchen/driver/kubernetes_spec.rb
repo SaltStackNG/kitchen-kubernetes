@@ -18,6 +18,7 @@ require 'kitchen/driver/kubernetes'
 require 'kitchen/provisioner/shell'
 require 'kitchen/verifier/shell'
 require 'tmpdir'
+require 'yaml'
 
 RSpec.describe Kitchen::Driver::Kubernetes do
   after { FileUtils.remove_entry(kitchen_root) }
@@ -118,6 +119,34 @@ RSpec.describe Kitchen::Driver::Kubernetes do
         expect(driver).to receive(:run_command).with(array_including('delete', 'pod', 'mypod'))
         expect { driver.create(state) }.to raise_error(Kitchen::ActionFailed, /ImagePullBackOff/)
       end
+    end
+  end
+
+  describe 'pod template' do
+    let(:driver_config) { {pod_name: 'mypod', init_system: 'systemd', image_pull_policy: 'Always', image_pull_secrets: 'regcred'} }
+    let(:pod) do
+      yaml = nil
+      instance
+      allow(driver).to receive(:wait_for_pod)
+      allow(driver).to receive(:run_command) {|_cmd, opts| yaml = opts[:input] }
+      expect { driver.create({}) }.not_to output.to_stderr
+      YAML.safe_load(yaml)
+    end
+    let(:default_container) { pod['spec']['containers'].find {|c| c['name'] == 'default' } }
+    let(:volumes) { pod['spec']['volumes'].map {|v| [v['name'], v] }.to_h }
+
+    it 'renders the default container' do
+      expect(default_container).to include('image' => 'centos:7', 'imagePullPolicy' => 'Always', 'command' => ['/sbin/init'])
+    end
+
+    it 'uses tmpfs for all systemd runtime volumes' do
+      %w{systemd-tmp systemd-run systemd-lock}.each do |name|
+        expect(volumes[name]).to eq('name' => name, 'emptyDir' => {'medium' => 'Memory'})
+      end
+    end
+
+    it 'renders image pull secrets' do
+      expect(pod['spec']['imagePullSecrets']).to eq [{'name' => 'regcred'}]
     end
   end
 
