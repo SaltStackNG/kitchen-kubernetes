@@ -20,9 +20,11 @@ require 'json'
 require 'socket'
 
 require 'kitchen/driver/base'
+require 'kitchen/multinode'
 require 'kitchen/shell_out'
 
 require 'kitchen/transport/kubernetes'
+require 'kitchen-kubernetes/endpoint'
 require 'kitchen-kubernetes/helper'
 
 
@@ -37,6 +39,11 @@ module Kitchen
     class Kubernetes < Kitchen::Driver::Base
       include ShellOut
       include KitchenKubernetes::Helper
+      include Kitchen::Multinode::Mixins::Driver
+
+      kitchen_driver_api_version 2
+      multinode_api_version 1
+      multinode_capabilities_path File.expand_path('kubernetes_capabilities.yml', __dir__)
 
       default_config :cache_path, '/data/chef/%{chef_version}'
       # auto: only for Chef provisioners; true/false: always/never.
@@ -199,6 +206,9 @@ module Kitchen
       def create(state)
         # Already created, we're good.
         return if state[:pod_id]
+        # Reject topologies and transports this driver cannot serve before
+        # any resource exists.
+        topology = multinode_preflight!
         if config[:namespace_per_instance] && config[:namespace]
           raise UserError, 'namespace and namespace_per_instance are mutually exclusive: ' \
                            'namespace_per_instance creates its own namespace for each instance'
@@ -219,6 +229,7 @@ module Kitchen
         # same namespace even if the configuration changes.
         state[:pod_id] = pod_id
         state[:namespace] = namespace if namespace
+        publish_inventory(state, topology.nodes.first, pod_id, namespace)
       rescue UserError
         raise
       rescue Exception => ex
@@ -270,6 +281,21 @@ module Kitchen
         containers = (status['initContainerStatuses'] || []) + (status['containerStatuses'] || [])
         reasons = containers.map {|c| c.dig('state', 'waiting', 'reason') || c.dig('state', 'terminated', 'reason') }.compact.uniq
         {phase: status['phase'], reasons: reasons}
+      end
+
+      # Record the node in the kitchen-multinode-core inventory in state.
+      def publish_inventory(state, node, pod_id, namespace)
+        nodes = {
+          node.name => {
+            'kind' => node.kind || multinode_capabilities.default_kind,
+            'platform' => node.platform,
+            'access' => {
+              KitchenKubernetes::Endpoint::TYPE =>
+                KitchenKubernetes::Endpoint.build(pod: pod_id, namespace: namespace, context: config[:context]),
+            },
+          },
+        }
+        Kitchen::Multinode::Inventory.build(instance: instance.name, nodes: nodes).store(state)
       end
 
       # Create the namespace owned by this instance, or reuse the one left in

@@ -21,6 +21,7 @@ require 'kitchen/transport/exec'
 require 'kitchen/transport/ssh'
 require 'tmpdir'
 require 'yaml'
+require 'kitchen/multinode/contract_testing/rspec'
 
 RSpec.describe Kitchen::Driver::Kubernetes do
   after { FileUtils.remove_entry(kitchen_root) }
@@ -250,6 +251,62 @@ RSpec.describe Kitchen::Driver::Kubernetes do
       it 'times out, reports the reason and cleans up' do
         expect(driver).to receive(:run_command).with(array_including('delete', 'pod', 'mypod'))
         expect { driver.create(state) }.to raise_error(Kitchen::ActionFailed, /ImagePullBackOff/)
+      end
+    end
+  end
+
+  describe 'multi-node contract' do
+    let(:plugin_config) { common_config }
+
+    it_behaves_like 'a kitchen-multinode plugin'
+
+    context 'when creating a single node' do
+      let(:driver_config) { {pod_name: 'mypod', pod_ready_timeout: 0, namespace: 'ns', context: 'ctx'} }
+      let(:state) { {} }
+
+      before do
+        instance
+        allow(driver).to receive(:sleep)
+        allow(Mixlib::ShellOut).to receive(:new) { double('shellout', run_command: nil, error?: false, stdout: {status: {phase: 'Running'}}.to_json) }
+      end
+
+      it 'publishes the pod as node default in the inventory' do
+        allow(driver).to receive(:run_command)
+        driver.create(state)
+        inventory = Kitchen::Multinode::Inventory.from_state(state)
+        expect(inventory.node_names).to eq ['default']
+        node = inventory.node('default')
+        expect(node.kind).to eq 'container'
+        expect(node.platform).to eq 'centos-7'
+        expect(node.endpoint('kubernetes_exec')).to eq(
+          'endpoint_schema' => 1, 'pod' => 'mypod', 'namespace' => 'ns', 'context' => 'ctx', 'container' => 'default'
+        )
+      end
+
+      it 'keeps the single-node state keys for standard plugins' do
+        allow(driver).to receive(:run_command)
+        driver.create(state)
+        expect(state).to include(pod_id: 'mypod', namespace: 'ns')
+      end
+    end
+
+    context 'with a topology the driver cannot provide' do
+      let(:driver_config) { {pod_name: 'mypod', topology: {nodes: {'a' => {kind: 'vm'}}}} }
+
+      it 'is rejected before anything is created' do
+        instance
+        expect(driver).not_to receive(:run_command)
+        expect { driver.create({}) }.to raise_error(Kitchen::UserError, /vm/)
+      end
+    end
+
+    context 'when the ssh transport is kept' do
+      let(:driver_config) { {pod_name: 'mypod', replace_ssh_transport: false} }
+
+      it 'is rejected before anything is created because ssh cannot reach the pods' do
+        instance
+        expect(driver).not_to receive(:run_command)
+        expect { driver.create({}) }.to raise_error(Kitchen::UserError, /kubernetes_exec/)
       end
     end
   end

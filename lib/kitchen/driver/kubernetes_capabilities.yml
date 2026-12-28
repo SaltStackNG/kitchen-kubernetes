@@ -1,0 +1,26 @@
+# kitchen-multinode-core capabilities of the Kubernetes driver.
+# Every node is a pod; the default container is reached with kubectl exec.
+schema_version: 1
+plugin_type: driver
+compute:
+  kinds: [container]
+  default_kind: container
+  mixed: false
+topology:
+  single_node: true
+  multi_node: false
+  mixed_platforms: false
+network:
+  isolation: false
+lifecycle:
+  # Restarting a pod replaces the container and its filesystem; that is not a reboot.
+  reboot: false
+  stop: false
+  start: false
+  snapshot: false
+  restore: false
+storage:
+  additional_disks: false
+access:
+  container:
+    kubernetes_exec: [1]
