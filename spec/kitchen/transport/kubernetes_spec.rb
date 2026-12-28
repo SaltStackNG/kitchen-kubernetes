@@ -15,6 +15,7 @@
 #
 
 require 'kitchen/transport/kubernetes'
+require 'tmpdir'
 
 RSpec.describe Kitchen::Transport::Kubernetes do
   let(:transport_config) do
@@ -85,6 +86,55 @@ RSpec.describe Kitchen::Transport::Kubernetes do
         expect(kubectl_args(conn)).to include('--namespace', 'from-state')
         expect(kubectl_args(conn)).not_to include('kitchen-ns')
       end
+    end
+  end
+
+  describe 'Connection#download' do
+    let(:tmp) { Dir.mktmpdir }
+    let(:local) { File.join(tmp, 'out', 'files') }
+    let(:calls) { [] }
+    let(:rsync_calls) { calls.select { |c| c.first == 'rsync' } }
+    # Shell snippets run in the default container.
+    let(:container_scripts) { calls.reject { |c| c.first == 'rsync' }.map(&:last) }
+
+    before { allow(connection).to receive(:run_command) { |cmd| calls << cmd } }
+    after { FileUtils.remove_entry(tmp) }
+
+    # The rsync sidecar only shares /tmp/kitchen with the default container, so
+    # remote paths are staged there first.
+    it 'stages each remote path on the shared volume and rsyncs it from there' do
+      connection.download(['/srv/a file', '/var/log/b'], local)
+      expect(container_scripts[0]).to match(%r{\Amkdir -p (/tmp/kitchen/\.transfer/\S+) && cp -a /srv/a\\ file \1/\z})
+      staging = container_scripts[0][%r{/tmp/kitchen/\.transfer/\S+}]
+      expect(rsync_calls.map { |c| c.last(2) }).to eq [["mypod:#{staging}/a file", local], ["mypod:#{staging}/b", local]]
+      expect(rsync_calls).to all(include('--rsh', connection.rsync_rsh))
+      expect(container_scripts.last).to eq "rm -rf #{staging}"
+    end
+
+    it 'accepts a single remote path' do
+      connection.download('/tmp/a', local)
+      expect(rsync_calls.size).to eq 1
+    end
+
+    # Kitchen symbolizes the keys of the provisioner downloads hash.
+    it 'accepts remote paths given as symbols' do
+      connection.download(:'/tmp/a', local)
+      expect(container_scripts.first).to include('cp -a /tmp/a ')
+      expect(rsync_calls.first.last(2).first).to end_with '/a'
+    end
+
+    it 'removes the staging directory even if rsync fails' do
+      allow(connection).to receive(:run_command) do |cmd|
+        calls << cmd
+        raise Kitchen::ShellOut::ShellCommandFailed, 'boom' if cmd.first == 'rsync'
+      end
+      expect { connection.download('/tmp/a', local) }.to raise_error(Kitchen::ShellOut::ShellCommandFailed)
+      expect(container_scripts.last).to start_with 'rm -rf /tmp/kitchen/.transfer/'
+    end
+
+    it 'creates the parent of the local path' do
+      connection.download('/tmp/a', local)
+      expect(File.directory?(File.dirname(local))).to be true
     end
   end
 

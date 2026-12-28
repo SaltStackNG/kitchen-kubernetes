@@ -14,6 +14,10 @@
 # limitations under the License.
 #
 
+require 'fileutils'
+require 'securerandom'
+require 'shellwords'
+
 require 'kitchen/login_command'
 require 'kitchen/shell_out'
 require 'kitchen/transport/base'
@@ -60,6 +64,9 @@ module Kitchen
         end
       end
 
+      # Volume shared between the default and rsync containers.
+      SHARED_DIR = '/tmp/kitchen'.freeze
+
       class Connection < Kitchen::Transport::Base::Connection
         include ShellOut
         include KitchenKubernetes::Helper
@@ -76,7 +83,33 @@ module Kitchen
         def upload(locals, remote)
           return if locals.empty?
           # Use rsync over kubectl exec to send files.
-          run_command([options[:rsync_command], '--archive', '--progress', '--blocking-io', '--rsh', rsync_rsh] + (options[:log_level] == :debug ? %w{--verbose --verbose --verbose} : []) + locals + ["#{options[:pod_id]}:#{remote}"])
+          run_command(rsync_command + Array(locals) + ["#{options[:pod_id]}:#{remote}"])
+        end
+
+        # (see Base::Connection#download)
+        def download(remotes, local)
+          # Same semantics as Kitchen's ssh transport: make sure the parent of
+          # the local target exists, then fetch each remote path into it.
+          FileUtils.mkdir_p(File.dirname(local))
+          # rsync runs in the sidecar, which only shares the kitchen volume
+          # with the default container, so stage each path there first.
+          staging = "#{SHARED_DIR}/.transfer/download-#{SecureRandom.hex(8)}"
+          begin
+            Array(remotes).map(&:to_s).each do |remote|
+              execute("mkdir -p #{staging} && cp -a #{Shellwords.escape(remote)} #{staging}/")
+              run_command(rsync_command + ["#{options[:pod_id]}:#{staging}/#{File.basename(remote)}", local])
+            end
+          ensure
+            execute("rm -rf #{staging}")
+          end
+        end
+
+        # Common rsync invocation over kubectl exec.
+        #
+        # @return [Array<String>]
+        def rsync_command
+          [options[:rsync_command], '--archive', '--progress', '--blocking-io', '--rsh', rsync_rsh] +
+            (options[:log_level] == :debug ? %w{--verbose --verbose --verbose} : [])
         end
 
         # Remote shell command for rsync. Rsync invokes it as

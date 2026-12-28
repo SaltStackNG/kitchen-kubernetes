@@ -137,6 +137,10 @@ needing to configure any additional network login services. This uses the `rsync
 container in the pod and the `kitchen` volume. This does require `rsync` is also
 installed on your workstation (or where ever `kitchen` is running from).
 
+Downloads (for example the provisioner `downloads` option) also use rsync: each remote
+path is first copied with `cp -a` into a temporary directory on the `kitchen` volume
+inside the `default` container, fetched from there and then removed.
+
 ## Systemd
 
 If you want to enable systemd inside the container, set `init_system: systemd`.

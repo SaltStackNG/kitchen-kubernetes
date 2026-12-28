@@ -34,5 +34,9 @@ suites:
   # Explicit transport: must be kept and inherit kubectl settings from the driver.
   transport:
     name: kubernetes
+  # Exercises Connection#download; run.sh checks the file afterwards.
+  provisioner:
+    downloads:
+      /srv/kitchen/testfile: <%= File.expand_path('.kitchen/downloads/testfile', __dir__) %>
   includes:
   - debian-12
