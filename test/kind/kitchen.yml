@@ -1,0 +1,28 @@
+# Functional tests against a local kind cluster. See test/kind/run.sh.
+driver:
+  name: kubernetes
+  context: kind-kitchen-k8s
+
+provisioner:
+  name: shell
+  script: <%= File.expand_path('provision.sh', __dir__) %>
+
+# InSpec 7 needs a Chef license, so verify with plain shell checks run inside
+# the pod through the Kubernetes transport.
+verifier:
+  name: shell
+  remote_exec: true
+  command: >-
+    f=/srv/kitchen/testfile &&
+    test "$(cat $f)" = "I am a teapot" &&
+    test "$(stat -c %a $f)" = 741 &&
+    test "$(stat -c %U $f)" = root &&
+    echo "verify ok"
+
+platforms:
+- name: debian-12
+- name: ubuntu-24.04
+- name: rockylinux-9
+
+suites:
+- name: default
