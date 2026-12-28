@@ -21,12 +21,16 @@ require 'kitchen-kubernetes/version'
 Gem::Specification.new do |spec|
   spec.name          = 'kitchen-kubernetes'
   spec.version       = KitchenKubernetes::VERSION
-  spec.authors       = ['Noah Kantrowitz']
-  spec.email         = ['noah@coderanger.net']
-  spec.description   = %q{A Kubernetes Driver for Test Kitchen}
-  spec.summary       = spec.description
-  spec.homepage      = 'https://github.com/coderanger/kitchen-kubernetes'
-  spec.license       = 'Apache 2.0'
+  spec.authors       = ['Noah Kantrowitz', 'SaltStackNG']
+  spec.summary       = 'A Kubernetes driver and transport for Test Kitchen'
+  spec.description   = 'Runs Test Kitchen instances as Kubernetes pods reached with kubectl exec, ' \
+                       'including multi-node stands through kitchen-multinode-core.'
+  spec.homepage      = 'https://github.com/SaltStackNG/kitchen-kubernetes'
+  spec.license       = 'Apache-2.0'
+  spec.metadata      = {
+    'source_code_uri' => spec.homepage,
+    'changelog_uri' => "#{spec.homepage}/blob/master/CHANGELOG.md",
+  }
 
   spec.files         = `git ls-files`.split($/)
   spec.executables   = []
@@ -38,8 +42,8 @@ Gem::Specification.new do |spec|
   spec.add_dependency 'kitchen-multinode-core', '~> 0.1.0.pre'
   spec.add_dependency 'test-kitchen', '>= 4.3.0', '< 5'
 
-  spec.add_development_dependency 'bundler'
-  spec.add_development_dependency 'rake'
+  spec.add_development_dependency 'bundler', '>= 2.0'
+  spec.add_development_dependency 'rake', '~> 13.0'
 
   # Unit testing gems.
   spec.add_development_dependency 'rspec', '~> 3.2'

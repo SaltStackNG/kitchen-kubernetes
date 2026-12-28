@@ -1,19 +1,26 @@
 # Kitchen-Kubernetes
 
 [![CI](https://github.com/SaltStackNG/kitchen-kubernetes/actions/workflows/ci.yml/badge.svg)](https://github.com/SaltStackNG/kitchen-kubernetes/actions/workflows/ci.yml)
-[![Gem Version](https://img.shields.io/gem/v/kitchen-kubernetes.svg)](https://rubygems.org/gems/kitchen-kubernetes)
 [![License](https://img.shields.io/badge/license-Apache_2-blue.svg)](https://www.apache.org/licenses/LICENSE-2.0)
 
 A [Test Kitchen](https://kitchen.ci/) driver for testing on top of a Kubernetes
-cluster. It is currently aimed at Chef cookbook testing, though see the [FAQ](#FAQ)
-for more information on other testing targets.
+cluster. Every instance is a pod reached with `kubectl exec`; with a topology, an
+instance is a [multi-node](#multi-node) stand of several pods. It works with any
+provisioner and verifier that use the Kitchen transport (shell, Salt, Chef, ...).
+
+This is the SaltStackNG fork of
+[coderanger/kitchen-kubernetes](https://github.com/coderanger/kitchen-kubernetes).
+Version 2 is not published on RubyGems: the `kitchen-kubernetes` gem there is the
+original 1.x.
 
 ## Quick Start
 
-First install the driver:
+It needs Ruby >= 3.1, Test Kitchen >= 4.3, `kubectl` and `rsync`. Add the driver to
+your `Gemfile` from git:
 
-```bash
-chef gem install kitchen-kubernetes
+```ruby
+gem 'kitchen-kubernetes', git: 'https://github.com/SaltStackNG/kitchen-kubernetes.git'
+gem 'kitchen-multinode-core', git: 'https://github.com/SaltStackNG/kitchen-multinode-core.git'
 ```
 
 Then configure your `.kitchen.yml` to use the driver:
@@ -271,8 +278,9 @@ driver:
 
 ### Can I use this for testing things other than Chef?
 
-Not currently, but it could definitely be added. If you're interested in a
-particular provisioner, open an issue so I know there is user demand.
+Yes. Any provisioner and verifier that use the Kitchen transport work, for example
+the shell provisioner and verifier or kitchen-salt. The Chef install is only added for
+Chef provisioners (see `chef_install`).
 
 ### Can I test Kubernetes objects like deployments and services?
 
@@ -283,9 +291,10 @@ open an issue and let me know.
 
 I think so but haven't tested it myself.
 
-### Will this work with minkube?
+### Will this work with minikube or kind?
 
-Yes, just make sure you have the minikube config context activated.
+Yes, just select their kubectl context (`context` option or current-context). The
+functional tests in `test/kind/` run against kind.
 
 ## Sponsors
 
