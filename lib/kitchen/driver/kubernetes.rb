@@ -67,13 +67,16 @@ module Kitchen
       end
 
       default_config :pod_name do |driver|
-        # Borrowed from kitchen-rackspace.
+        # Borrowed from kitchen-rackspace. Must be an RFC 1123 label (lowercase
+        # alphanumerics and dashes) and fit in 63 characters so it can also be
+        # used as the pod hostname.
+        clean = ->(str, len) { str.to_s.downcase.gsub(/[^a-z0-9]/, '')[0, len] }
         [
-          driver.instance.name.gsub(/\W/, ''),
-          (Etc.getlogin || 'nologin').gsub(/\W/, ''),
-          Socket.gethostname.gsub(/\W/, '')[0..20],
+          clean.call(driver.instance.name, 25),
+          clean.call(Etc.getlogin || 'nologin', 10),
+          clean.call(Socket.gethostname, 15),
           Array.new(8) { rand(36).to_s(36) }.join
-        ].join('-').downcase
+        ].reject(&:empty?).join('-')
       end
 
       # Don't expand path on commands that don't look like a path, otherwise

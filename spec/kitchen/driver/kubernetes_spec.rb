@@ -150,6 +150,15 @@ RSpec.describe Kitchen::Driver::Kubernetes do
     end
   end
 
+  describe 'pod_name' do
+    it 'is a valid RFC 1123 name even with underscores and caps in login/host' do
+      allow(Etc).to receive(:getlogin).and_return('Test_User')
+      allow(Socket).to receive(:gethostname).and_return('My_Host.example.com')
+      expect(instance.driver[:pod_name]).to match(/\A[a-z0-9]([-a-z0-9]*[a-z0-9])?\z/)
+      expect(instance.driver[:pod_name].length).to be <= 63
+    end
+  end
+
   describe '#default_image' do
     it 'maps platform name to image:tag' do
       expect(instance.driver.default_image).to eq 'centos:7'
