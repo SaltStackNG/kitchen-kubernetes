@@ -1,5 +1,6 @@
 # Kitchen-Kubernetes
 
+[![CI](https://github.com/SaltStackNG/kitchen-kubernetes/actions/workflows/ci.yml/badge.svg)](https://github.com/SaltStackNG/kitchen-kubernetes/actions/workflows/ci.yml)
 [![Gem Version](https://img.shields.io/gem/v/kitchen-kubernetes.svg)](https://rubygems.org/gems/kitchen-kubernetes)
 [![License](https://img.shields.io/badge/license-Apache_2-blue.svg)](https://www.apache.org/licenses/LICENSE-2.0)
 
