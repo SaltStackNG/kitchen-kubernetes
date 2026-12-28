@@ -51,6 +51,7 @@ driver:
 * `pod_template` - Path to the Erb template to create the pod. See [below](#pod). *(default: internal)*
 * `rsync_command` - Path to the `rsync` command to use. *(default: rsync)*
 * `rsync_image` - Docker image to use for the rsync container in the pod. *(default: kitchenkubernetes/rsync)*
+* `rsync_rsh` - Remote shell command rsync uses to reach the pod. *(default: auto-generated from `kubectl_command` and `context`)*
 
 ## Chef Install
 

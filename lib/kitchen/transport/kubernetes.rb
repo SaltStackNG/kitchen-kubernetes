@@ -40,6 +40,7 @@ module Kitchen
         Connection.new(
           pod_id: state[:pod_id],
           kubectl_command: config[:kubectl_command],
+          context: config[:context],
           rsync_command: config[:rsync_command],
           rsync_rsh: config[:rsync_rsh],
           log_level: config[:log_level],
@@ -64,7 +65,21 @@ module Kitchen
         def upload(locals, remote)
           return if locals.empty?
           # Use rsync over kubectl exec to send files.
-          run_command([options[:rsync_command], '--archive', '--progress', '--blocking-io', '--rsh', options[:rsync_rsh]] + (options[:log_level] == :debug ? %w{--verbose --verbose --verbose} : []) + locals + ["#{options[:pod_id]}:#{remote}"])
+          run_command([options[:rsync_command], '--archive', '--progress', '--blocking-io', '--rsh', rsync_rsh] + (options[:log_level] == :debug ? %w{--verbose --verbose --verbose} : []) + locals + ["#{options[:pod_id]}:#{remote}"])
+        end
+
+        # Remote shell command for rsync. Rsync invokes it as
+        # `<rsh> <pod_id> <rsync server command...>`, so we wrap kubectl exec in
+        # a tiny Ruby shim to splice the pod name in at the right spot.
+        #
+        # @return [String]
+        def rsync_rsh
+          return options[:rsync_rsh] if options[:rsync_rsh]
+          kubectl = kubectl_command('exec', '--stdin', '--container=rsync')
+          shim = "exec(*#{kubectl.inspect}, ARGV[0], '--', *ARGV[1..-1])"
+          # Rsync splits this string itself: words are space-separated and
+          # single quotes are escaped by doubling them (no backslashes).
+          [RbConfig.ruby, '-e', shim].map {|arg| "'#{arg.gsub("'", "''")}'" }.join(' ')
         end
 
         # (see Base::Connection#login_command)
