@@ -170,6 +170,38 @@ As a word of warning, the default `debian` Docker images do not include systemd,
 so you will need to make your own that have it installed if you want to test on
 systemd and Debian.
 
+## Multi-node
+
+The driver implements the [kitchen-multinode-core](https://github.com/SaltStackNG/kitchen-multinode-core)
+contract. Without a `topology` it creates one pod as before (published as node
+`default`). With a topology, every node is a pod in the same namespace:
+
+```yaml
+driver:
+  name: kubernetes
+  namespace_per_instance: true
+  topology:
+    controller: control
+    nodes:
+      control: {}
+      node-a: {cpus: 2, memory: 1Gi}
+      node-b: {platform: ubuntu-24.04}
+```
+
+* A headless service `kitchen-<id>` and pods `<node>-<id>` are created; each pod has
+  the node name as hostname and is reachable from the other nodes as
+  `<node>.kitchen-<id>` (the node's `internal_address` in the inventory).
+* `platform` selects the node image like the instance platform does; `cpus` and
+  `memory` become container requests and limits. Node `options` are not supported.
+* Standard (single-node) provisioners and verifiers reach the controller node, or the
+  first node when no controller is set. Native ones reach every node through the
+  inventory, whose `kubernetes_exec` endpoints (pod, namespace, context, container) are
+  described by `lib/kitchen-kubernetes/schemas/endpoint.kubernetes_exec.v1.json`.
+* Nodes are containers: reboot, stop, start, snapshot and restore are not available,
+  and the driver does not isolate the network of a stand.
+* Every resource is recorded in the Kitchen state as soon as it exists; destroy (or a
+  failed create) deletes them, or the whole namespace with `namespace_per_instance`.
+
 ## FAQ
 
 ### Can I use this for testing things other than Chef?

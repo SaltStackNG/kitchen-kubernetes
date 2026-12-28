@@ -20,12 +20,20 @@ metadata:
   name: <%= pod_id %>
   labels:
     heritage: kitchen-kubernetes
+    <%- if stand_id -%>
+    kitchen-kubernetes/stand: <%= stand_id %>
+    kitchen-kubernetes/node: <%= node.name %>
+    <%- end -%>
   annotations:
     coderanger.net/kitchen-instance: <%= instance.name %>
     coderanger.net/kitchen-platform: <%= instance.platform.name %>
     coderanger.net/kitchen-created-by: <%= Etc.getlogin || 'unknown' %>
     coderanger.net/kitchen-created-on: <%= Socket.gethostname %>
 spec:
+  <%- if service -%>
+  hostname: <%= node.name %>
+  subdomain: <%= service %>
+  <%- end -%>
   <%- if chef_install? -%>
   initContainers:
   - name: chef
@@ -41,7 +49,10 @@ spec:
   <%- end -%>
   containers:
   - name: default
-    image: <%= config[:image] %>
+    image: <%= image %>
+    <%- if resources -%>
+    resources: <%= resources.to_json %>
+    <%- end -%>
     <%- if config[:image_pull_policy] -%>
     imagePullPolicy: <%= config[:image_pull_policy] %>
     <%- end -%>

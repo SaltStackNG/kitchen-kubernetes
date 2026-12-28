@@ -290,6 +290,115 @@ RSpec.describe Kitchen::Driver::Kubernetes do
       end
     end
 
+    context 'with a multi-node topology' do
+      let(:topology) do
+        {
+          controller: 'control',
+          nodes: {
+            'control' => {},
+            'node-a' => {cpus: 2, memory: '1Gi'},
+            'node-b' => {platform: 'ubuntu-24.04'},
+          },
+        }
+      end
+      let(:driver_config) { {pod_name: 'mypod', pod_ready_timeout: 0, namespace: 'ns', context: 'ctx', topology: topology} }
+      let(:state) { {} }
+      let(:calls) { [] }
+      let(:phase) { 'Running' }
+      let(:manifests) { calls.filter_map { |_cmd, input| input && YAML.safe_load(input) } }
+      let(:service) { manifests.find { |m| m['kind'] == 'Service' } }
+      let(:pods) { manifests.select { |m| m['kind'] == 'Pod' }.to_h { |m| [m['metadata']['labels']['kitchen-kubernetes/node'], m] } }
+
+      before do
+        instance
+        allow(driver).to receive(:sleep)
+        allow(driver).to receive(:run_command) { |*args| calls << [args[0], (args[1] || {})[:input]] }
+        allow(Mixlib::ShellOut).to receive(:new) { double('shellout', run_command: nil, error?: false, stdout: {status: {phase: phase}}.to_json) }
+      end
+
+      it 'creates a headless service selecting the stand pods' do
+        driver.create(state)
+        expect(service['spec']).to include('clusterIP' => 'None', 'publishNotReadyAddresses' => true,
+                                           'selector' => {'kitchen-kubernetes/stand' => state[:kubernetes_stand_id]})
+        expect(service['metadata']['name']).to eq "kitchen-#{state[:kubernetes_stand_id]}"
+      end
+
+      it 'creates one pod per node, addressable by node name' do
+        driver.create(state)
+        expect(pods.keys).to contain_exactly('control', 'node-a', 'node-b')
+        pods.each do |node, pod|
+          expect(pod['metadata']['name']).to eq "#{node}-#{state[:kubernetes_stand_id]}"
+          expect(pod['spec']).to include('hostname' => node, 'subdomain' => service['metadata']['name'])
+        end
+      end
+
+      it 'uses the image of each node platform' do
+        driver.create(state)
+        images = pods.transform_values { |pod| pod['spec']['containers'].find { |c| c['name'] == 'default' }['image'] }
+        expect(images).to eq('control' => 'centos:7', 'node-a' => 'centos:7', 'node-b' => 'ubuntu:24.04')
+      end
+
+      it 'turns cpus and memory into container resources' do
+        driver.create(state)
+        resources = pods['node-a']['spec']['containers'].find { |c| c['name'] == 'default' }['resources']
+        expect(resources).to eq('requests' => {'cpu' => '2', 'memory' => '1073741824'}, 'limits' => {'cpu' => '2', 'memory' => '1073741824'})
+        expect(pods['control']['spec']['containers'].first).not_to have_key('resources')
+      end
+
+      it 'publishes every node with its internal address' do
+        driver.create(state)
+        inventory = Kitchen::Multinode::Inventory.from_state(state)
+        stand = state[:kubernetes_stand_id]
+        expect(inventory.node_names).to contain_exactly('control', 'node-a', 'node-b')
+        node = inventory.node('node-a')
+        expect(node.internal_address).to eq "node-a.kitchen-#{stand}"
+        expect(node.endpoint('kubernetes_exec')).to include('pod' => "node-a-#{stand}", 'namespace' => 'ns', 'context' => 'ctx')
+        expect(inventory.node('node-b').platform).to eq 'ubuntu-24.04'
+      end
+
+      it 'points the single-node state keys at the controller' do
+        driver.create(state)
+        expect(state).to include(pod_id: "control-#{state[:kubernetes_stand_id]}", namespace: 'ns')
+      end
+
+      context 'when a pod fails' do
+        let(:phase) { 'Failed' }
+
+        it 'removes every resource it created and forgets them' do
+          expect { driver.create(state) }.to raise_error(Kitchen::ActionFailed)
+          delete = calls.map(&:first).find { |cmd| cmd.include?('delete') }
+          stand = delete.grep(/^pod\//).first[/-(\w+)\z/, 1]
+          expect(delete).to include('--namespace', 'ns', "service/kitchen-#{stand}", "pod/control-#{stand}",
+                                    "pod/node-a-#{stand}", "pod/node-b-#{stand}", '--ignore-not-found')
+          expect(state).not_to include(:kubernetes_resources, :pod_id, :multinode)
+        end
+      end
+
+      it 'deletes the recorded resources on destroy' do
+        driver.destroy(kubernetes_resources: ['service/kitchen-x', 'pod/control-x'], namespace: 'ns', pod_id: 'control-x')
+        expect(calls.map(&:first)).to match [array_including('--namespace', 'ns', 'delete', 'service/kitchen-x', 'pod/control-x', '--ignore-not-found')]
+      end
+    end
+
+    describe '#validate_topology' do
+      def problems(nodes)
+        instance
+        driver.validate_topology(Kitchen::Multinode::Topology.normalize({nodes: nodes}, platform: 'centos-7'))
+      end
+
+      it 'accepts plain nodes' do
+        expect(problems('a' => {}, 'b' => {cpus: 1, memory: '512Mi'})).to eq []
+      end
+
+      it 'rejects node names too long for a pod name with the stand suffix' do
+        expect(problems('a' * 60 => {}, 'b' => {})).to include(match(/at most 54/))
+      end
+
+      it 'rejects backend options it does not understand' do
+        expect(problems('a' => {options: {gpu: true}}, 'b' => {})).to include(match(/options/))
+      end
+    end
+
     context 'with a topology the driver cannot provide' do
       let(:driver_config) { {pod_name: 'mypod', topology: {nodes: {'a' => {kind: 'vm'}}}} }
 

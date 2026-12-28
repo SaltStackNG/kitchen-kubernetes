@@ -8,8 +8,8 @@ compute:
   mixed: false
 topology:
   single_node: true
-  multi_node: false
-  mixed_platforms: false
+  multi_node: true
+  mixed_platforms: true
 network:
   isolation: false
 lifecycle:

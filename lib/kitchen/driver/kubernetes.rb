@@ -106,11 +106,30 @@ module Kitchen
       # a Kubernetes container image specification.
       #
       # @return [String]
-      def default_image
-        if instance.platform.name =~ /^(.*)-([^-]*)$/
+      # @param platform [String] platform name, defaults to the instance's
+      # @return [String]
+      def default_image(platform = instance.platform.name)
+        if platform =~ /^(.*)-([^-]*)$/
           "#{$1}:#{$2}"
         else
-          instance.platform.name
+          platform
+        end
+      end
+
+      # Longest node name that still fits a pod name with the stand suffix.
+      MAX_NODE_NAME = 63 - 1 - 8
+
+      # (see Kitchen::Multinode::Mixins::Driver#validate_topology)
+      def validate_topology(topology)
+        topology.nodes.flat_map do |node|
+          problems = []
+          if topology.multi_node? && node.name.length > MAX_NODE_NAME
+            problems << "node #{node.name}: name must have at most #{MAX_NODE_NAME} characters"
+          end
+          unless node.options.nil? || node.options.empty?
+            problems << "node #{node.name}: options are not supported by the kubernetes driver"
+          end
+          problems
         end
       end
 
@@ -217,10 +236,9 @@ module Kitchen
         # Lock in our name with randomness and whatever.
         pod_id = config[:pod_name]
         namespace = config[:namespace_per_instance] ? ensure_instance_namespace(pod_id, state) : config[:namespace]
+        return create_stand(state, topology, namespace) if topology.multi_node?
         # Render the pod YAML and feed it to kubectl.
-        tpl = ERB.new(File.read(config[:pod_template]), trim_mode: '-')
-        tpl.filename = config[:pod_template]
-        pod_yaml = tpl.result(binding)
+        pod_yaml = render_pod(pod_id)
         debug("Creating pod with YAML:\n#{pod_yaml}\n")
         run_command(kubectl_command('create', '--filename', '-', namespace: namespace), input: pod_yaml)
         # Wait until the pod reaches Running status.
@@ -239,6 +257,74 @@ module Kitchen
       end
 
       private
+
+      # Render the pod template. Templates can use pod_id, image and, for
+      # multi-node stands, node (topology node), stand_id, service and
+      # resources, besides config and instance.
+      #
+      # @return [String] pod manifest
+      def render_pod(pod_id, image: config[:image], node: nil, stand_id: nil, service: nil, resources: nil)
+        tpl = ERB.new(File.read(config[:pod_template]), trim_mode: '-')
+        tpl.filename = config[:pod_template]
+        tpl.result(binding)
+      end
+
+      # Create a multi-node stand: a headless service and one pod per node,
+      # each addressable as <node>.<service> inside the namespace. Every
+      # resource is recorded in state as soon as it exists so that cleanup
+      # finds it.
+      def create_stand(state, topology, namespace)
+        stand_id = (state[:kubernetes_stand_id] ||= Array.new(8) { rand(36).to_s(36) }.join)
+        service = "kitchen-#{stand_id}"
+        resources = (state[:kubernetes_resources] ||= [])
+        create_resource(state, namespace, "service/#{service}", stand_service_manifest(service, stand_id).to_json)
+        pods = topology.nodes.to_h do |node|
+          pod_id = "#{node.name}-#{stand_id}"
+          image = node.platform == instance.platform.name ? config[:image] : default_image(node.platform)
+          manifest = render_pod(pod_id, image: image, node: node, stand_id: stand_id, service: service,
+                                        resources: node_resources(node))
+          debug("Creating pod with YAML:\n#{manifest}\n")
+          create_resource(state, namespace, "pod/#{pod_id}", manifest)
+          [node, pod_id]
+        end
+        # The pods start in parallel; wait for all of them.
+        pods.each_value { |pod_id| wait_for_pod(pod_id, namespace) }
+        controller = topology.controller || topology.nodes.first
+        state[:pod_id] = pods.fetch(controller)
+        state[:namespace] = namespace if namespace
+        nodes = pods.to_h do |node, pod_id|
+          [node.name, inventory_node(node, pod_id, namespace).merge('internal_address' => "#{node.name}.#{service}")]
+        end
+        Kitchen::Multinode::Inventory.build(instance: instance.name, nodes: nodes).store(state)
+      end
+
+      def create_resource(state, namespace, ref, manifest)
+        return if state[:kubernetes_resources].include?(ref)
+        run_command(kubectl_command('create', '--filename', '-', namespace: namespace), input: manifest)
+        state[:kubernetes_resources] << ref
+      end
+
+      def stand_service_manifest(service, stand_id)
+        {
+          apiVersion: 'v1',
+          kind: 'Service',
+          metadata: {name: service, labels: {heritage: 'kitchen-kubernetes', 'kitchen-kubernetes/stand' => stand_id}},
+          spec: {
+            clusterIP: 'None',
+            # Nodes must resolve each other while they are still starting.
+            publishNotReadyAddresses: true,
+            selector: {'kitchen-kubernetes/stand' => stand_id},
+          },
+        }
+      end
+
+      # Container resources for a topology node: requests equal limits.
+      #
+      # @return [Hash, nil]
+      def node_resources(node)
+        amounts = {'cpu' => node.cpus&.to_s, 'memory' => node.memory_bytes&.to_s}.compact
+        amounts.empty? ? nil : {'requests' => amounts, 'limits' => amounts}
+      end
 
       # Phases from which a pod will never become Running.
       TERMINAL_PHASES = %w{Failed Succeeded}.freeze
@@ -285,17 +371,19 @@ module Kitchen
 
       # Record the node in the kitchen-multinode-core inventory in state.
       def publish_inventory(state, node, pod_id, namespace)
-        nodes = {
-          node.name => {
-            'kind' => node.kind || multinode_capabilities.default_kind,
-            'platform' => node.platform,
-            'access' => {
-              KitchenKubernetes::Endpoint::TYPE =>
-                KitchenKubernetes::Endpoint.build(pod: pod_id, namespace: namespace, context: config[:context]),
-            },
+        nodes = {node.name => inventory_node(node, pod_id, namespace)}
+        Kitchen::Multinode::Inventory.build(instance: instance.name, nodes: nodes).store(state)
+      end
+
+      def inventory_node(node, pod_id, namespace)
+        {
+          'kind' => node.kind || multinode_capabilities.default_kind,
+          'platform' => node.platform,
+          'access' => {
+            KitchenKubernetes::Endpoint::TYPE =>
+              KitchenKubernetes::Endpoint.build(pod: pod_id, namespace: namespace, context: config[:context]),
           },
         }
-        Kitchen::Multinode::Inventory.build(instance: instance.name, nodes: nodes).store(state)
       end
 
       # Create the namespace owned by this instance, or reuse the one left in
@@ -327,6 +415,9 @@ module Kitchen
         if state[:namespace_owned]
           debug("Failure during create, trying to clean up namespace #{state[:namespace]}")
           delete_instance_namespace(state)
+        elsif state[:kubernetes_resources]
+          debug("Failure during create, trying to clean up #{state[:kubernetes_resources].join(', ')}")
+          delete_stand_resources(state, namespace)
         elsif pod_id
           debug("Failure during create, trying to clean up pod #{pod_id}")
           run_command(kubectl_command('delete', 'pod', pod_id, '--now', namespace: namespace))
@@ -334,6 +425,13 @@ module Kitchen
       rescue ShellCommandFailed => cleanup_ex
         # Welp, we tried.
         debug("Cleanup failed, continuing anyway: #{cleanup_ex}")
+      end
+
+      def delete_stand_resources(state, namespace)
+        unless state[:kubernetes_resources].empty?
+          run_command(kubectl_command('delete', *state[:kubernetes_resources], '--ignore-not-found', '--wait=false', namespace: namespace))
+        end
+        %i{kubernetes_resources kubernetes_stand_id pod_id multinode}.each { |key| state.delete(key) }
       end
 
       def delete_instance_namespace(state)
@@ -353,6 +451,7 @@ module Kitchen
       def destroy(state)
         # Deleting an owned namespace removes the pod and anything else in it.
         return delete_instance_namespace(state) if state[:namespace_owned]
+        return delete_stand_resources(state, state[:namespace] || config[:namespace]) if state[:kubernetes_resources]
         return unless state[:pod_id]
         run_command(kubectl_command('delete', 'pod', state[:pod_id], '--now', namespace: state[:namespace] || config[:namespace]))
         # Explicitly not waiting for the delete to finish, if k8s has problems
