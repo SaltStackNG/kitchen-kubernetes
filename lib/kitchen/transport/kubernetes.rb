@@ -14,8 +14,6 @@
 # limitations under the License.
 #
 
-require 'shellwords'
-
 require 'kitchen/login_command'
 require 'kitchen/shell_out'
 require 'kitchen/transport/base'
@@ -57,8 +55,9 @@ module Kitchen
         # (see Base::Connection#execute)
         def execute(command)
           return if command.nil?
-          # Run via kubectl exec.
-          run_command(kubectl_command('exec', '--tty', '--container=default', options[:pod_id], '--', *Shellwords.split(command)))
+          # Run via kubectl exec. Commands from provisioners/verifiers are shell
+          # snippets (pipes, &&, redirects, env vars), so hand them to a shell.
+          run_command(kubectl_command('exec', '--tty', '--container=default', options[:pod_id], '--', '/bin/sh', '-c', command))
         end
 
         # (see Base::Connection#upload)

@@ -36,8 +36,19 @@ RSpec.describe Kitchen::Transport::Kubernetes do
       end
       connection.execute('true')
     end
-  end
 
+    it 'runs the command through a shell so shell syntax works' do
+      expect(connection).to receive(:run_command) do |cmd|
+        expect(cmd.last(4)).to eq ['--', '/bin/sh', '-c', 'mkdir -p /tmp/x && echo "$HOME" > /tmp/x/y']
+      end
+      connection.execute('mkdir -p /tmp/x && echo "$HOME" > /tmp/x/y')
+    end
+
+    it 'does nothing for a nil command' do
+      expect(connection).not_to receive(:run_command)
+      connection.execute(nil)
+    end
+  end
 
   describe 'Connection#login_command' do
     it 'uses the configured kubectl and context' do
