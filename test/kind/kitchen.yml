@@ -5,6 +5,10 @@ driver:
   namespace:
     mode: shared
     name: kitchen-functional
+  # Images the <name>:<version> guess would not produce.
+  images:
+    rockylinux-9: rockylinux/rockylinux:9
+    ubuntu-24.04: {oci: "ubuntu:noble"}
   labels:
     team: salt
     kitchen-suite: "%{suite}"

@@ -856,6 +856,76 @@ RSpec.describe Kitchen::Driver::Kubernetes do
     end
   end
 
+  describe 'images' do
+    let(:calls) { [] }
+    let(:images) do
+      instance
+      allow(driver).to receive(:sleep)
+      allow(driver).to receive(:run_command) { |*args| calls << (args[1] || {})[:input] }
+      allow(Mixlib::ShellOut).to receive(:new) { double('shellout', run_command: nil, error?: false, stdout: {status: {phase: 'Running'}}.to_json) }
+      driver.create({})
+      calls.compact.map { |input| YAML.safe_load(input) }.select { |m| m['kind'] == 'Pod' }.to_h do |pod|
+        [pod['metadata']['labels']['kitchen-kubernetes/node'] || 'default',
+         pod['spec']['containers'].find { |c| c['name'] == 'default' }['image']]
+      end
+    end
+
+    context 'with an image for the platform' do
+      let(:driver_config) { {pod_name: 'mypod', pod_ready_timeout: 0, images: {'centos-7' => 'registry.example.org/centos-salt:7'}} }
+
+      it 'uses it' do
+        expect(images).to eq('default' => 'registry.example.org/centos-salt:7')
+      end
+    end
+
+    context 'with the oci form' do
+      let(:driver_config) { {pod_name: 'mypod', pod_ready_timeout: 0, images: {'centos-7' => {'oci' => 'registry.example.org/centos-salt:7'}}} }
+
+      it 'uses it' do
+        expect(images).to eq('default' => 'registry.example.org/centos-salt:7')
+      end
+    end
+
+    context 'with an explicit image' do
+      let(:driver_config) { {pod_name: 'mypod', pod_ready_timeout: 0, image: 'mine:1', images: {'centos-7' => 'other:7'}} }
+
+      it 'prefers the image option' do
+        expect(images).to eq('default' => 'mine:1')
+      end
+    end
+
+    context 'for a multi-node stand' do
+      let(:driver_config) do
+        {pod_name: 'mypod', pod_ready_timeout: 0,
+         images: {'centos-7' => 'registry.example.org/centos-salt:7', 'ubuntu-24.04' => {oci: 'registry.example.org/ubuntu-salt:24.04'}},
+         topology: {nodes: {'a' => {}, 'b' => {platform: 'ubuntu-24.04'}, 'c' => {platform: 'debian-12'}}}}
+      end
+
+      it 'resolves each node platform, falling back to <name>:<version>' do
+        expect(images).to eq('a' => 'registry.example.org/centos-salt:7',
+                             'b' => 'registry.example.org/ubuntu-salt:24.04',
+                             'c' => 'debian:12')
+      end
+    end
+
+    {
+      'a list' => ['centos:7'],
+      'an empty image' => {'centos-7' => ''},
+      'an unknown form' => {'centos-7' => {'containerDisk' => 'x'}},
+      'extra keys' => {'centos-7' => {'oci' => 'x', 'pull' => 'always'}},
+    }.each do |what, value|
+      context "with #{what}" do
+        let(:driver_config) { {pod_name: 'mypod', pod_ready_timeout: 0, images: value} }
+
+        it 'is rejected before anything is created' do
+          instance
+          expect(driver).not_to receive(:run_command)
+          expect { driver.create({}) }.to raise_error(Kitchen::UserError, /images/)
+        end
+      end
+    end
+  end
+
   describe 'pod template' do
     let(:driver_config) { {pod_name: 'mypod', init_system: 'systemd', image_pull_policy: 'Always', image_pull_secrets: 'regcred'} }
     let(:pod) do

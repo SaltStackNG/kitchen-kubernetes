@@ -53,6 +53,8 @@ module Kitchen
       # Check RBAC permissions with kubectl auth can-i before creating anything.
       default_config :check_permissions, true
       default_config :context, nil
+      # Platform name => image, as a string or {oci: image}.
+      default_config :images, {}
       default_config :image_pull_policy, nil
       default_config :image_pull_secrets, nil
       default_config :init_system, nil
@@ -82,7 +84,7 @@ module Kitchen
       end
 
       default_config :image do |driver|
-        driver.default_image
+        driver.image_for(driver.instance.platform.name)
       end
 
       default_config :pod_name do |driver|
@@ -121,6 +123,18 @@ module Kitchen
         else
           platform
         end
+      end
+
+      # Image for a platform: its entry in images, else <name>:<version>.
+      # Lenient, as it can run while Kitchen loads the configuration; create
+      # validates images first.
+      #
+      # @param platform [String]
+      # @return [String]
+      def image_for(platform)
+        entry = image_entry(platform)
+        entry = entry.to_h { |key, value| [key.to_s, value] }['oci'] if entry.is_a?(Hash)
+        entry.is_a?(String) && !entry.empty? ? entry : default_image(platform)
       end
 
       # Longest node name that still fits a pod name with the stand suffix.
@@ -333,6 +347,7 @@ module Kitchen
         settings = namespace_settings
         @user_metadata = user_metadata(settings)
         chef_install? # Validate before creating anything.
+        validate_images!
         check_permissions!(settings, topology) if config[:check_permissions]
         # Lock in our name with randomness and whatever.
         pod_id = config[:pod_name]
@@ -422,6 +437,24 @@ module Kitchen
         return true if !cmd.error? && answer == 'yes'
         return false if answer == 'no'
         raise UserError, "kubectl auth can-i #{verb} #{resource} failed: #{cmd.stderr.strip}"
+      end
+
+      def image_entry(platform)
+        images = config[:images]
+        return nil unless images.is_a?(Hash)
+        images.fetch(platform) { images[platform.to_sym] }
+      end
+
+      # Each images entry is a non-empty string or {oci: non-empty string}.
+      def validate_images!
+        images = config[:images]
+        raise UserError, 'images must be a mapping of platform names to images' unless images.is_a?(Hash)
+        images.each do |platform, entry|
+          entry = entry.to_h { |key, value| [key.to_s, value] } if entry.is_a?(Hash)
+          image = entry.is_a?(Hash) && entry.keys == ['oci'] ? entry['oci'] : entry
+          next if image.is_a?(String) && !image.empty?
+          raise UserError, "images: the entry for #{platform} must be an image name or {oci: image name}"
+        end
       end
 
       # Annotations the driver puts on pods.
@@ -540,7 +573,7 @@ module Kitchen
         create_resource(state, namespace, "service/#{service}", stand_service_manifest(service, stand_id).to_json)
         pods = topology.nodes.to_h do |node|
           pod_id = "#{node.name}-#{stand_id}"
-          image = node.platform == instance.platform.name ? config[:image] : default_image(node.platform)
+          image = node.platform == instance.platform.name ? config[:image] : image_for(node.platform)
           manifest = render_pod(pod_id, image: image, node: node, stand_id: stand_id, service: service,
                                         resources: node_resources(node),
                                         labels: resource_labels(stand_id: stand_id, node: node.name))

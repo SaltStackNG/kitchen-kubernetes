@@ -52,7 +52,8 @@ driver:
 * `chef_image` - Docker data image to get the Chef installation from. *(default: chef/chef)*
 * `chef_version` - Version of the Chef data image to use. *(default: latest)*
 * `context` - Kubectl configuration context to use. *(default: current-context)*
-* `image` - Docker image for the main container in the pod, where Chef is run. *(default: based on the platform name and version)*
+* `image` - Image for the main container of the instance's pod. *(default: from `images`, else based on the platform name and version)*
+* `images` - Images by platform name, as `image:tag` or `{oci: image:tag}`; also used for multi-node nodes with their own `platform`. *(default: none)*
 * `init_system` - Init system to activate in the default container. See #systemd. *(default: nil)*
 * `labels` / `annotations` - Added to every resource the driver creates (namespace, pods, services), see [Labels and annotations](#labels-and-annotations). *(default: none)*
 * `kubectl_command` - Path to the `kubectl` command to use. *(default: kubectl)*
@@ -263,7 +264,7 @@ driver:
 * A headless service `kitchen-<id>` and pods `<node>-<id>` are created; each pod has
   the node name as hostname and is reachable from the other nodes as
   `<node>.kitchen-<id>` (the node's `internal_address` in the inventory).
-* `platform` selects the node image like the instance platform does; `cpus` and
+* `platform` selects the node image from `images` (or `<name>:<version>`); `cpus` and
   `memory` become container requests and limits. Node `options` are not supported.
 * Standard (single-node) provisioners and verifiers reach the controller node, or the
   first node when no controller is set. Native ones reach every node through the
