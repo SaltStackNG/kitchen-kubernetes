@@ -27,3 +27,9 @@ platforms:
 
 suites:
 - name: default
+- name: isolated
+  driver:
+    namespace: null
+    namespace_per_instance: true
+  includes:
+  - debian-12

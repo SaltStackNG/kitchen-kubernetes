@@ -47,6 +47,7 @@ module Kitchen
       default_config :init_system, nil
       default_config :kubectl_command, 'kubectl'
       default_config :namespace, nil
+      default_config :namespace_per_instance, false
       default_config :pod_ready_timeout, 600
       default_config :pod_template, File.expand_path('../pod.yaml.erb', __FILE__)
       default_config :rsync_command, 'rsync'
@@ -159,31 +160,30 @@ module Kitchen
       def create(state)
         # Already created, we're good.
         return if state[:pod_id]
+        if config[:namespace_per_instance] && config[:namespace]
+          raise UserError, 'namespace and namespace_per_instance are mutually exclusive: ' \
+                           'namespace_per_instance creates its own namespace for each instance'
+        end
         # Lock in our name with randomness and whatever.
         pod_id = config[:pod_name]
+        namespace = config[:namespace_per_instance] ? ensure_instance_namespace(pod_id, state) : config[:namespace]
         # Render the pod YAML and feed it to kubectl.
         tpl = ERB.new(File.read(config[:pod_template]), trim_mode: '-')
         tpl.filename = config[:pod_template]
         pod_yaml = tpl.result(binding)
         debug("Creating pod with YAML:\n#{pod_yaml}\n")
-        run_command(kubectl_command('create', '--filename', '-'), input: pod_yaml)
+        run_command(kubectl_command('create', '--filename', '-', namespace: namespace), input: pod_yaml)
         # Wait until the pod reaches Running status.
-        wait_for_pod(pod_id)
+        wait_for_pod(pod_id, namespace)
         # Save the pod ID and where it lives, so later actions target the
         # same namespace even if the configuration changes.
         state[:pod_id] = pod_id
-        state[:namespace] = config[:namespace] if config[:namespace]
+        state[:namespace] = namespace if namespace
+      rescue UserError
+        raise
       rescue Exception => ex
         # If something goes wrong, try to clean up.
-        if pod_id
-          begin
-            debug("Failure during create, trying to clean up pod #{pod_id}")
-            run_command(kubectl_command('delete', 'pod', pod_id, '--now'))
-          rescue ShellCommandFailed => cleanup_ex
-            # Welp, we tried.
-            debug("Cleanup failed, continuing anyway: #{cleanup_ex}")
-          end
-        end
+        cleanup_failed_create(state, pod_id, namespace)
         raise ex
       end
 
@@ -197,12 +197,12 @@ module Kitchen
       #
       # @param pod_id [String]
       # @return [void]
-      def wait_for_pod(pod_id)
+      def wait_for_pod(pod_id, namespace)
         start_time = Time.now
         status = nil
         loop do
           sleep(1)
-          status = pod_status(pod_id) || status
+          status = pod_status(pod_id, namespace) || status
           return if status && status[:phase] == 'Running'
           if status && TERMINAL_PHASES.include?(status[:phase])
             raise ActionFailed, "Pod #{pod_id} terminated before becoming ready (#{describe_status(status)})"
@@ -219,16 +219,61 @@ module Kitchen
       # Fetch the pod's phase and any container waiting reasons.
       #
       # @param pod_id [String]
+      # @param namespace [String, nil]
       # @return [Hash, nil] nil if the pod could not be fetched
-      def pod_status(pod_id)
+      def pod_status(pod_id, namespace)
         # Can't use run_command here because error! is unwanted and logging is a bit much.
-        cmd = Mixlib::ShellOut.new(kubectl_command('get', 'pod', pod_id, '--output=json'))
+        cmd = Mixlib::ShellOut.new(kubectl_command('get', 'pod', pod_id, '--output=json', namespace: namespace))
         cmd.run_command
         return nil if cmd.error? || cmd.stdout.empty?
         status = JSON.parse(cmd.stdout)['status'] || {}
         containers = (status['initContainerStatuses'] || []) + (status['containerStatuses'] || [])
         reasons = containers.map {|c| c.dig('state', 'waiting', 'reason') || c.dig('state', 'terminated', 'reason') }.compact.uniq
         {phase: status['phase'], reasons: reasons}
+      end
+
+      # Create the namespace owned by this instance, or reuse the one left in
+      # state by an interrupted create. Recorded in state right away so that
+      # destroy can remove it even if pod creation fails later.
+      #
+      # @param name [String]
+      # @param state [Hash]
+      # @return [String] namespace name
+      def ensure_instance_namespace(name, state)
+        return state[:namespace] if state[:namespace_owned]
+        manifest = {
+          apiVersion: 'v1',
+          kind: 'Namespace',
+          metadata: {
+            name: name,
+            labels: {heritage: 'kitchen-kubernetes'},
+            annotations: {'coderanger.net/kitchen-instance' => instance.name},
+          },
+        }
+        run_command(kubectl_command('create', '--filename', '-', namespace: nil), input: manifest.to_json)
+        state[:namespace] = name
+        state[:namespace_owned] = true
+        name
+      end
+
+      # Best-effort removal of whatever a failed create left behind.
+      def cleanup_failed_create(state, pod_id, namespace)
+        if state[:namespace_owned]
+          debug("Failure during create, trying to clean up namespace #{state[:namespace]}")
+          delete_instance_namespace(state)
+        elsif pod_id
+          debug("Failure during create, trying to clean up pod #{pod_id}")
+          run_command(kubectl_command('delete', 'pod', pod_id, '--now', namespace: namespace))
+        end
+      rescue ShellCommandFailed => cleanup_ex
+        # Welp, we tried.
+        debug("Cleanup failed, continuing anyway: #{cleanup_ex}")
+      end
+
+      def delete_instance_namespace(state)
+        run_command(kubectl_command('delete', 'namespace', state[:namespace], '--ignore-not-found', '--wait=false', namespace: nil))
+        state.delete(:namespace)
+        state.delete(:namespace_owned)
       end
 
       def describe_status(status)
@@ -240,6 +285,8 @@ module Kitchen
 
       # (see Base#destroy)
       def destroy(state)
+        # Deleting an owned namespace removes the pod and anything else in it.
+        return delete_instance_namespace(state) if state[:namespace_owned]
         return unless state[:pod_id]
         run_command(kubectl_command('delete', 'pod', state[:pod_id], '--now', namespace: state[:namespace] || config[:namespace]))
         # Explicitly not waiting for the delete to finish, if k8s has problems

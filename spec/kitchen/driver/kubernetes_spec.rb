@@ -145,6 +145,47 @@ RSpec.describe Kitchen::Driver::Kubernetes do
       end
     end
 
+    context 'with namespace_per_instance' do
+      let(:driver_config) { {pod_name: 'mypod', pod_ready_timeout: 0, namespace_per_instance: true} }
+      let(:calls) { [] }
+
+      before do
+        allow(driver).to receive(:run_command) { |*args| calls << [args[0], (args[1] || {})[:input]] }
+      end
+
+      it 'creates a labeled namespace first and the pod inside it' do
+        statuses.push(pod_json('Running'))
+        driver.create(state)
+        ns_cmd, ns_yaml = calls[0]
+        expect(ns_cmd).to include('create', '--filename', '-')
+        expect(YAML.safe_load(ns_yaml)).to include('kind' => 'Namespace', 'metadata' => include('name' => 'mypod', 'labels' => {'heritage' => 'kitchen-kubernetes'}))
+        expect(calls[1][0]).to include('--namespace', 'mypod', 'create')
+        expect(state).to include(pod_id: 'mypod', namespace: 'mypod', namespace_owned: true)
+      end
+
+      it 'deletes the whole namespace when create fails' do
+        statuses.push(pod_json('Failed'))
+        expect { driver.create(state) }.to raise_error(Kitchen::ActionFailed)
+        expect(calls.last[0]).to include('delete', 'namespace', 'mypod')
+        expect(calls.map(&:first)).not_to include(include('pod'))
+      end
+
+      context 'together with a namespace option' do
+        let(:driver_config) { {pod_name: 'mypod', pod_ready_timeout: 0, namespace_per_instance: true, namespace: 'other'} }
+
+        it 'is refused before anything is created' do
+          expect { driver.create(state) }.to raise_error(Kitchen::UserError, /namespace_per_instance/)
+          expect(calls).to be_empty
+        end
+      end
+
+      it 'deletes the owned namespace on destroy, even without a pod' do
+        driver.destroy(namespace: 'mypod', namespace_owned: true)
+        expect(calls.map(&:first)).to match [array_including('delete', 'namespace', 'mypod', '--ignore-not-found')]
+        expect(calls.first[0]).not_to include('--namespace')
+      end
+    end
+
     context 'when the pod never becomes ready' do
       let(:driver_config) { {pod_name: 'mypod', pod_ready_timeout: 0} }
       let(:statuses_fallback) { pod_json('Pending', 'ImagePullBackOff') }
