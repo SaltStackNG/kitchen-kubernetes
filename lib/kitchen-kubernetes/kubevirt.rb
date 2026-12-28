@@ -45,14 +45,17 @@ module KitchenKubernetes
       # For the load balancer Service, e.g. a MetalLB pool.
       'service_annotations' => {},
       'wait_for_cloud_init' => true,
+      # How KubeVirt puts the public key (from a Secret) into the guest:
+      # no_cloud through cloud-init, for any containerDisk with cloud-init;
+      # qemu_guest_agent for images running the agent, with the user existing.
+      'ssh_key_propagation' => 'no_cloud',
       # Size of VMs whose topology node sets none.
       'cpus' => 2,
       'memory' => '4Gi',
     }.freeze
     VM_ACCESS = %w{auto pod_ip load_balancer}.freeze
     VM_INTERFACES = %w{bridge masquerade}.freeze
-    # KubeVirt rejects longer inline cloud-init user data.
-    USER_DATA_LIMIT = 2048
+    KEY_PROPAGATIONS = {'no_cloud' => 'noCloud', 'qemu_guest_agent' => 'qemuGuestAgent'}.freeze
     VMI_RESOURCE = 'virtualmachineinstances.kubevirt.io'.freeze
     # Selects the virt-launcher pod of one VM (KubeVirt copies VMI labels).
     VM_LABEL = 'kitchen-kubernetes/vm'.freeze
@@ -72,26 +75,32 @@ module KitchenKubernetes
       unless VM_ACCESS.include?(settings['access'])
         raise Kitchen::UserError, "vm access must be #{VM_ACCESS.join(', ')}, got #{settings['access'].inspect}"
       end
+      unless KEY_PROPAGATIONS.key?(settings['ssh_key_propagation'])
+        raise Kitchen::UserError, "vm ssh_key_propagation must be #{KEY_PROPAGATIONS.keys.join(' or ')}, " \
+                                  "got #{settings['ssh_key_propagation'].inspect}"
+      end
       settings
     end
 
     private
 
-    # Generate the SSH key of the instance's VMs and check the cloud-init
-    # data built from it, before any resource exists.
-    def prepare_vm_access(state, name, settings)
+    # Generate the SSH key of the instance's VMs before any resource exists.
+    def prepare_vm_access(state, name, _settings)
       state[:ssh_key] ||= generate_ssh_key(name)
-      vm_user_data(settings, state[:ssh_key])
     end
 
     # Create a single VM instance: VMI (plus a load balancer Service), wait
     # for its address, SSH and cloud-init, then publish it.
     def create_vm_instance(state, name, node, namespace, settings)
       key = state[:ssh_key]
-      user_data = vm_user_data(settings, key)
       state[:kubernetes_resources] ||= []
+      # The VMI refers to both Secrets, so they come first.
+      create_resource(state, namespace, "secrets/#{name}-ssh",
+                      JSON.generate(vm_secret_manifest("#{name}-ssh", 'key' => File.read("#{key}.pub").strip)))
+      create_resource(state, namespace, "secrets/#{name}-cloudinit",
+                      JSON.generate(vm_secret_manifest("#{name}-cloudinit", 'userdata' => vm_user_data(settings))))
       vmi = JSON.parse(create_resource(state, namespace, "#{VMI_RESOURCE}/#{name}",
-                                       JSON.generate(vmi_manifest(name, node, settings, user_data)),
+                                       JSON.generate(vmi_manifest(name, node, settings)),
                                        output: true))
       if load_balancer?(settings)
         create_resource(state, namespace, "services/#{name}",
@@ -121,7 +130,7 @@ module KitchenKubernetes
       }
     end
 
-    def vmi_manifest(name, node, settings, user_data)
+    def vmi_manifest(name, node, settings)
       spec = {
         'terminationGracePeriodSeconds' => 0,
         'domain' => {
@@ -136,8 +145,14 @@ module KitchenKubernetes
         'networks' => [{'name' => 'default', 'pod' => {}}],
         'volumes' => [
           {'name' => 'root', 'containerDisk' => container_disk(container_disk_for(node.platform))},
-          {'name' => 'cloudinit', 'cloudInitNoCloud' => {'userData' => user_data}},
+          {'name' => 'cloudinit', 'cloudInitNoCloud' => {'secretRef' => {'name' => "#{name}-cloudinit"}}},
         ],
+        'accessCredentials' => [{
+          'sshPublicKey' => {
+            'source' => {'secret' => {'secretName' => "#{name}-ssh"}},
+            'propagationMethod' => key_propagation(settings),
+          },
+        }],
       }
       servers = Array(settings['dns_servers'])
       unless servers.empty?
@@ -153,6 +168,21 @@ module KitchenKubernetes
           'annotations' => resource_annotations(system_annotations),
         },
         'spec' => spec,
+      }
+    end
+
+    def key_propagation(settings)
+      method = KEY_PROPAGATIONS.fetch(settings['ssh_key_propagation'])
+      {method => method == 'qemuGuestAgent' ? {'users' => [settings['username']]} : {}}
+    end
+
+    def vm_secret_manifest(name, data)
+      {
+        'apiVersion' => 'v1',
+        'kind' => 'Secret',
+        'metadata' => {'name' => name, 'labels' => resource_labels, 'annotations' => resource_annotations},
+        'type' => 'Opaque',
+        'stringData' => data,
       }
     end
 
@@ -203,17 +233,17 @@ module KitchenKubernetes
       FileUtils.rm_f([key, "#{key}.pub"]) if key
     end
 
-    def vm_user_data(settings, key)
-      user = {
+    # cloud-config making the VM user the default user, which KubeVirt's
+    # noCloud key propagation gives the keys of the access credentials.
+    def vm_user_data(settings)
+      default_user = {
         'name' => settings['username'],
         'shell' => '/bin/bash',
         'sudo' => 'ALL=(ALL) NOPASSWD:ALL',
-        'ssh_authorized_keys' => [File.read("#{key}.pub").strip],
+        'lock_passwd' => true,
       }
-      data = {'users' => [user]}.merge(stringify(settings['cloud_config']))
-      text = "#cloud-config\n#{YAML.dump(data).sub(/\A---\n/, '')}"
-      return text if text.bytesize <= USER_DATA_LIMIT
-      raise Kitchen::UserError, "vm cloud-init user data is #{text.bytesize} bytes, the limit is #{USER_DATA_LIMIT}"
+      data = {'users' => ['default'], 'system_info' => {'default_user' => default_user}}
+      "#cloud-config\n#{YAML.dump(data.merge(stringify(settings['cloud_config']))).sub(/\A---\n/, '')}"
     end
 
     # @return [Array(String, String)] the VM's cluster IP and the address the

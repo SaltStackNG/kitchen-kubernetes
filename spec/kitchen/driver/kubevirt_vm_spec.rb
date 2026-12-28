@@ -56,6 +56,8 @@ RSpec.describe Kitchen::Driver::Kubernetes, 'KubeVirt VM nodes' do
   let(:connection) { double('ssh connection', wait_until_ready: nil, execute: nil) }
   let(:vmi) { created.find { |m| m['kind'] == 'VirtualMachineInstance' } }
   let(:service) { created.find { |m| m['kind'] == 'Service' } }
+  let(:secrets) { created.select { |m| m['kind'] == 'Secret' }.to_h { |m| [m['metadata']['name'], m] } }
+  let(:user_data) { secrets.fetch("#{vmi['metadata']['name']}-cloudinit")['stringData']['userdata'] }
 
   before do
     instance
@@ -104,14 +106,48 @@ RSpec.describe Kitchen::Driver::Kubernetes, 'KubeVirt VM nodes' do
     expect(vmi['spec']['domain']).to include('cpu' => {'cores' => 2}, 'memory' => {'guest' => '4Gi'})
   end
 
-  it 'puts only the public key into cloud-init, for a passwordless sudo user' do
+  it 'creates the default user kitchen with passwordless sudo through cloud-init in a Secret' do
     driver.create(state)
-    user_data = vmi['spec']['volumes'].find { |v| v['name'] == 'cloudinit' }['cloudInitNoCloud']['userData']
+    expect(vmi['spec']['volumes'].find { |v| v['name'] == 'cloudinit' }['cloudInitNoCloud'])
+      .to eq('secretRef' => {'name' => 'myvm-cloudinit'})
     expect(user_data).to start_with("#cloud-config\n")
-    user = YAML.safe_load(user_data)['users'].first
-    expect(user).to include('name' => 'kitchen', 'sudo' => 'ALL=(ALL) NOPASSWD:ALL')
-    expect(user['ssh_authorized_keys'].first).to start_with('ssh-ed25519 ')
-    expect(user_data).not_to include('PRIVATE KEY')
+    cloud_config = YAML.safe_load(user_data)
+    expect(cloud_config['users']).to eq ['default']
+    expect(cloud_config['system_info']['default_user']).to include('name' => 'kitchen', 'sudo' => 'ALL=(ALL) NOPASSWD:ALL')
+  end
+
+  it 'passes the public key through a Secret and noCloud access credentials' do
+    driver.create(state)
+    expect(secrets['myvm-ssh']['stringData'].values.first).to start_with('ssh-ed25519 ')
+    expect(vmi['spec']['accessCredentials']).to eq [{
+      'sshPublicKey' => {'source' => {'secret' => {'secretName' => 'myvm-ssh'}}, 'propagationMethod' => {'noCloud' => {}}},
+    }]
+  end
+
+  it 'creates the Secrets before the VM and never sends the private key' do
+    driver.create(state)
+    expect(created.map { |m| m['kind'] }).to eq %w{Secret Secret VirtualMachineInstance}
+    expect(created.to_s).not_to include('PRIVATE KEY')
+    expect(secrets.values.map { |m| m['metadata']['labels'] }).to all(include('kitchen-kubernetes/managed-by' => 'kitchen-kubernetes'))
+  end
+
+  context 'with qemu_guest_agent key propagation' do
+    let(:vm) { {access: 'pod_ip', ssh_key_propagation: 'qemu_guest_agent'} }
+
+    it 'has the guest agent add the key to the user' do
+      driver.create(state)
+      expect(vmi['spec']['accessCredentials'].first['sshPublicKey']['propagationMethod'])
+        .to eq('qemuGuestAgent' => {'users' => ['kitchen']})
+    end
+  end
+
+  context 'with a large cloud_config' do
+    let(:vm) { {access: 'pod_ip', cloud_config: {write_files: [{path: '/x', content: 'x' * 3000}]}} }
+
+    it 'is passed whole, as Secrets have no inline user data limit' do
+      driver.create(state)
+      expect(YAML.safe_load(user_data)['write_files'].first['content'].size).to eq 3000
+    end
   end
 
   it 'records how the ssh transport reaches the VM' do
@@ -198,25 +234,15 @@ RSpec.describe Kitchen::Driver::Kubernetes, 'KubeVirt VM nodes' do
     'an unknown interface' => {interface: 'tap'},
     'an unknown access' => {access: 'vpn'},
     'an unknown setting' => {intreface: 'bridge'},
-    'oversized cloud-init data' => {cloud_config: {write_files: [{path: '/x', content: 'x' * 3000}]}},
+    'an unknown key propagation' => {ssh_key_propagation: 'config_drive'},
   }.each do |what, settings|
     context "with #{what}" do
       let(:vm) { settings }
 
       it 'refuses before touching the cluster' do
-        expect { driver.create(state) }.to raise_error(Kitchen::UserError, /vm|cloud-init/)
+        expect { driver.create(state) }.to raise_error(Kitchen::UserError, /vm/)
         expect(created).to be_empty
       end
-    end
-  end
-
-  context 'with oversized cloud-init data and a namespace per instance' do
-    let(:vm) { {cloud_config: {write_files: [{path: '/x', content: 'x' * 3000}]}} }
-    let(:extra) { {namespace: {mode: 'per_instance'}} }
-
-    it 'refuses before creating the namespace' do
-      expect { driver.create(state) }.to raise_error(Kitchen::UserError, /cloud-init/)
-      expect(created).to be_empty
     end
   end
 
@@ -246,7 +272,8 @@ RSpec.describe Kitchen::Driver::Kubernetes, 'KubeVirt VM nodes' do
       driver.create(state)
       key = state[:ssh_key]
       driver.destroy(state)
-      expect(deleted.last).to include('virtualmachineinstances.kubevirt.io/myvm', '--ignore-not-found')
+      expect(deleted.last).to include('virtualmachineinstances.kubevirt.io/myvm', 'secrets/myvm-ssh',
+                                      'secrets/myvm-cloudinit', '--ignore-not-found')
       expect(File.exist?(key)).to be false
       expect(state).not_to include(:hostname, :ssh_key, :username)
     end
