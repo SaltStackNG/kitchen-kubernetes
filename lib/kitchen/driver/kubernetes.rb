@@ -50,6 +50,7 @@ module Kitchen
       default_config :namespace_per_instance, false
       default_config :pod_ready_timeout, 600
       default_config :pod_template, File.expand_path('../pod.yaml.erb', __FILE__)
+      default_config :replace_ssh_transport, true
       default_config :rsync_command, 'rsync'
       default_config :rsync_image, 'kitchenkubernetes/rsync:3.1.2-r5'
       # nil means auto-generate from kubectl_command and context.
@@ -109,9 +110,7 @@ module Kitchen
       # @api private
       def finalize_config!(instance)
         super.tap do
-          # Force the use of the Kubernetes transport since it isn't much use
-          # without that.
-          instance.transport = Kitchen::Transport::Kubernetes.new(config)
+          configure_transport(instance)
           # Test containers run as root and usually have no sudo installed.
           [instance.provisioner, instance.verifier].each do |plugin|
             plugin.send(:config).update(sudo: false) if plugin.send(:config).key?(:sudo)
@@ -153,6 +152,24 @@ module Kitchen
               }
             end
           end
+        end
+      end
+
+      # Kitchen picks ssh when kitchen.yml has no transport section, and an
+      # explicit `name: ssh` looks the same, so ssh is replaced unless
+      # replace_ssh_transport is false. Any other explicitly chosen transport
+      # is left alone. An explicit Kubernetes transport keeps its own settings
+      # and inherits the rest from the driver.
+      #
+      # @api private
+      def configure_transport(instance)
+        transport = instance.transport
+        if transport.is_a?(Kitchen::Transport::Kubernetes)
+          inherited = Kitchen::Transport::Kubernetes::SHARED_SETTINGS.reject { |key| transport.send(:provided_config).key?(key) }
+          transport.send(:config).update(inherited.to_h { |key| [key, config[key]] })
+        elsif defined?(Kitchen::Transport::Ssh) && transport.is_a?(Kitchen::Transport::Ssh) && config[:replace_ssh_transport]
+          debug('Replacing the ssh transport with kubernetes (set replace_ssh_transport: false to keep ssh)')
+          instance.transport = Kitchen::Transport::Kubernetes.new(config)
         end
       end
 

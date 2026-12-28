@@ -17,6 +17,8 @@
 require 'kitchen/driver/kubernetes'
 require 'kitchen/provisioner/shell'
 require 'kitchen/verifier/shell'
+require 'kitchen/transport/exec'
+require 'kitchen/transport/ssh'
 require 'tmpdir'
 require 'yaml'
 
@@ -31,12 +33,14 @@ RSpec.describe Kitchen::Driver::Kubernetes do
   let(:driver) { described_class.new(common_config.merge(driver_config)) }
   let(:provisioner) { Kitchen::Provisioner::Shell.new(common_config) }
   let(:verifier) { Kitchen::Verifier::Shell.new(common_config) }
+  # Kitchen's default when kitchen.yml has no transport section.
+  let(:transport) { Kitchen::Transport::Ssh.new(common_config) }
   let(:platform) { Kitchen::Platform.new(name: 'centos-7') }
   let(:suite) { Kitchen::Suite.new(name: 'default') }
   let(:instance) do
     Kitchen::Instance.new(
       driver: driver,
-      transport: Kitchen::Transport::Base.new,
+      transport: transport,
       provisioner: provisioner,
       verifier: verifier,
       lifecycle_hooks: Kitchen::LifecycleHooks.new({}, state_file: nil),
@@ -53,11 +57,50 @@ RSpec.describe Kitchen::Driver::Kubernetes do
       expect(instance.transport).to be_a(Kitchen::Transport::Kubernetes)
     end
 
+    context 'with the default ssh transport' do
+      let(:driver_config) { {kubectl_command: '/opt/bin/kubectl', context: 'my-ctx', namespace: 'ns'} }
+
+      it 'replaces it with a Kubernetes transport configured from the driver' do
+        expect(instance.transport).to be_a(Kitchen::Transport::Kubernetes)
+        expect(kubernetes_settings(instance.transport)).to eq(kubectl_command: '/opt/bin/kubectl', context: 'my-ctx', namespace: 'ns')
+      end
+
+      it 'keeps it when replace_ssh_transport is false' do
+        driver_config[:replace_ssh_transport] = false
+        expect(instance.transport).to be(transport)
+      end
+    end
+
+    context 'with an explicit Kubernetes transport' do
+      let(:driver_config) { {kubectl_command: '/opt/bin/kubectl', context: 'driver-ctx', namespace: 'ns'} }
+      let(:transport) { Kitchen::Transport::Kubernetes.new(common_config.merge(context: 'transport-ctx')) }
+
+      it 'keeps the same transport object' do
+        expect(instance.transport).to be(transport)
+      end
+
+      it 'prefers its own settings and fills the rest from the driver' do
+        expect(kubernetes_settings(instance.transport)).to eq(kubectl_command: '/opt/bin/kubectl', context: 'transport-ctx', namespace: 'ns')
+      end
+    end
+
+    context 'with another explicitly chosen transport' do
+      let(:transport) { Kitchen::Transport::Exec.new(common_config) }
+
+      it 'does not replace it' do
+        expect(instance.transport).to be(transport)
+      end
+    end
+
     it 'disables sudo for any provisioner and verifier (containers run as root)' do
       instance
       expect(provisioner[:sudo]).to be false
       expect(verifier[:sudo]).to be false
     end
+  end
+
+  def kubernetes_settings(plugin)
+    %i{kubectl_command context namespace}.to_h { |key| [key, plugin[key]] }
   end
 
   describe 'InSpec integration' do

@@ -30,7 +30,17 @@ module Kitchen
     # @since 1.0.0
     # @see Kitchen::Driver::Kubernetes
     class Kubernetes < Kitchen::Transport::Base
-      # All configuration options can be found in the Driver class.
+      # Settings shared with the driver. Unset ones are filled from the driver
+      # configuration (see Driver::Kubernetes#finalize_config!), so usually
+      # only the driver needs to be configured.
+      SHARED_SETTINGS = %i{kubectl_command context namespace rsync_command rsync_rsh}.freeze
+
+      default_config :kubectl_command, 'kubectl'
+      default_config :context, nil
+      default_config :namespace, nil
+      default_config :rsync_command, 'rsync'
+      # nil means auto-generate from kubectl_command and context.
+      default_config :rsync_rsh, nil
 
       # (see Base#connection)
       def connection(state, &block)

@@ -31,5 +31,8 @@ suites:
   driver:
     namespace: null
     namespace_per_instance: true
+  # Explicit transport: must be kept and inherit kubectl settings from the driver.
+  transport:
+    name: kubernetes
   includes:
   - debian-12

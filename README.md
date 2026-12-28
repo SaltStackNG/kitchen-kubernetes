@@ -52,6 +52,7 @@ driver:
 * `pod_name` - Name of the generated pod. *(default: auto-generate)*
 * `pod_ready_timeout` - Seconds to wait for the pod to reach `Running` before failing. *(default: 600)*
 * `pod_template` - Path to the Erb template to create the pod. See [below](#pod). *(default: internal)*
+* `replace_ssh_transport` - Replace Kitchen's default `ssh` transport with the Kubernetes transport. Set to `false` to reach pods over SSH. *(default: true)*
 * `rsync_command` - Path to the `rsync` command to use. *(default: rsync)*
 * `rsync_image` - Docker image to use for the rsync container in the pod. *(default: kitchenkubernetes/rsync)*
 * `rsync_rsh` - Remote shell command rsync uses to reach the pod. *(default: auto-generated from `kubectl_command` and `context`)*
@@ -125,8 +126,12 @@ Instance                    Driver      Provisioner  Verifier  Transport   Last 
 default-centos-7            Kubernetes  ChefSolo     Busser    Kubernetes  <Not Created>  <None>
 ```
 
-This transport plugin is configured automatically by the driver for your convenience
-and uses `kubectl exec` for running commands on the test container. For sending
+This transport plugin is configured automatically by the driver for your convenience:
+it replaces Kitchen's default `ssh` transport (see `replace_ssh_transport`), while any
+other explicitly chosen transport is left alone. You can also select it explicitly with
+`transport: {name: kubernetes}`; settings not given in the `transport` section
+(`kubectl_command`, `context`, `namespace`, `rsync_command`, `rsync_rsh`) are taken from
+the driver. It uses `kubectl exec` for running commands on the test container. For sending
 files, rsync is used. The rsync data is also sent over `kubectl exec` to avoid
 needing to configure any additional network login services. This uses the `rsync`
 container in the pod and the `kitchen` volume. This does require `rsync` is also
