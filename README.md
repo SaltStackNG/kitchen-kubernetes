@@ -56,6 +56,7 @@ driver:
 * `images` - Images by platform name, as `image:tag` or `{oci: image:tag, containerDisk: image:tag}` (`containerDisk` for KubeVirt VMs, falling back to `quay.io/containerdisks/<name>:<version>`); also used for multi-node nodes with their own `platform`. *(default: none)*
 * `init_system` - Init system to activate in the default container. See #systemd. *(default: nil)*
 * `labels` / `annotations` - Added to every resource the driver creates (namespace, pods, services), see [Labels and annotations](#labels-and-annotations). *(default: none)*
+* `vm` - Settings of KubeVirt VM nodes, see [KubeVirt VMs](#kubevirt-vms). *(default: none)*
 * `kubectl_command` - Path to the `kubectl` command to use. *(default: kubectl)*
 * `namespace` - Where the test pods run, see [Namespaces](#namespaces). *(default: the kubeconfig context's namespace)*
 * `namespace_per_instance` - Deprecated, use `namespace: {mode: per_instance}`.
@@ -275,6 +276,113 @@ driver:
   is planned).
 * Every resource is recorded in the Kitchen state as soon as it exists; destroy (or a
   failed create) deletes them, or the whole namespace with `mode: per_instance`.
+
+## KubeVirt VMs
+
+A node of kind `vm` runs as a [KubeVirt](https://kubevirt.io/) `VirtualMachineInstance`
+booted from a containerDisk instead of a pod. Use it when a test needs a real kernel:
+systemd and services, kernel modules, sysctl, firewalls, reboots inside the guest.
+
+### Requirements
+
+* KubeVirt installed in the cluster and nodes with `/dev/kvm` (or KubeVirt's software
+  emulation, which is very slow).
+* A way for the Kitchen runner to reach the VMs over SSH, see `access` below: either the
+  runner runs inside the cluster (pod IPs), or the cluster provides `LoadBalancer`
+  services (a cloud load balancer, MetalLB, ...).
+* `ssh-keygen` on the runner. `kubectl` and `rsync` as for pods.
+* A containerDisk with cloud-init (the `quay.io/containerdisks/*` images have it).
+
+### Example
+
+```yaml
+driver:
+  name: kubernetes
+  namespace: {mode: per_instance}
+  images:
+    debian-12: {containerDisk: quay.io/containerdisks/debian:12}
+  vm:
+    access: load_balancer
+    cpus: 2
+    memory: 2Gi
+  topology:
+    nodes:
+      vm: {kind: vm}
+
+# Keep Kitchen's default ssh transport for VMs (do not set transport: kubernetes).
+
+provisioner:
+  name: shell
+
+platforms:
+- name: debian-12
+
+suites:
+- name: default
+```
+
+`kitchen create` then:
+
+1. generates an ed25519 key pair in `.kitchen/<vm name>.key` (the private key never
+   leaves the runner);
+2. creates two Secrets, `<vm name>-ssh` with the public key and `<vm name>-cloudinit`
+   with the cloud-init user data;
+3. creates the `VirtualMachineInstance` and, with `access: load_balancer`, a
+   `LoadBalancer` Service for SSH owned by it;
+4. waits for the VM's address, for SSH and for cloud-init to finish.
+
+Kitchen then connects with its ssh transport as `kitchen`, a user with passwordless
+sudo created by cloud-init; provisioners and verifiers keep using `sudo`.
+`kitchen login` opens an SSH session. `kitchen destroy` deletes the VM, its Service,
+its Secrets and the key (or the whole namespace with `mode: per_instance`).
+
+### VM settings
+
+All settings go into the `vm` block of the driver:
+
+| Setting | Default | Meaning |
+|---|---|---|
+| `access` | `auto` | `pod_ip`: SSH to the VM's IP, for runners inside the cluster. `load_balancer`: a `LoadBalancer` Service per VM. `auto`: `pod_ip` when running inside a cluster (`KUBERNETES_SERVICE_HOST` is set), else `load_balancer` |
+| `service_annotations` | `{}` | annotations of the load balancer Service, for example a MetalLB address pool |
+| `interface` | `bridge` | `bridge` gives the guest the pod IP, so every VM has its own address; with `masquerade` every guest sees itself as `10.0.2.2` |
+| `dns_servers` | `[1.1.1.1, 8.8.8.8]` | nameservers of the guest; `[]` uses the cluster DNS. External servers keep DNS working when the guest runs a Kubernetes of its own that claims the cluster's service range |
+| `username` | `kitchen` | user Kitchen logs in as |
+| `ssh_key_propagation` | `no_cloud` | how KubeVirt puts the public key into the guest: `no_cloud` through cloud-init (any containerDisk with cloud-init), `qemu_guest_agent` through the QEMU guest agent (the image must run the agent, and `username` must exist or be created by cloud-init) |
+| `cloud_config` | `{}` | extra cloud-config merged into the user data, for example `packages` or `runcmd`. There is no size limit, as the user data is passed in a Secret |
+| `wait_for_cloud_init` | `true` | wait for `cloud-init status --wait` before create finishes |
+| `cpus`, `memory` | `2`, `4Gi` | VM size when the topology node sets no `cpus` or `memory` |
+
+The disk comes from the platform's `containerDisk` in `images`, falling back to
+`quay.io/containerdisks/<name>:<version>` (`debian-12` boots
+`quay.io/containerdisks/debian:12`). `image_pull_policy` and the first of
+`image_pull_secrets` apply to the containerDisk. Node `cpus` and `memory` in the
+topology override the `vm` defaults.
+
+### Permissions
+
+In the namespace: `create`, `get` and `delete` on `virtualmachineinstances.kubevirt.io`
+and `secrets`, and on `services` for `access: load_balancer`.
+
+### Current limitations
+
+* A VM can only be the single node of an instance for now; VMs in multi-node stands,
+  alone or mixed with pods, are not supported yet.
+* The permission preflight does not know about VMs yet: in a shared namespace it checks
+  the pod permissions. If the account may create VMs but not pods, set
+  `check_permissions: false`.
+* Node `options` (such as a node selector) are not supported, and reboot, snapshot and
+  restore are not available through the Kitchen multi-node lifecycle API.
+
+### Leftovers
+
+Every resource carries the driver's labels. After an interrupted run:
+
+```console
+$ kubectl get vmi,svc,secret -l kitchen-kubernetes/managed-by=kitchen-kubernetes
+$ kubectl delete vmi,svc,secret -l kitchen-kubernetes/instance=<kitchen instance>
+```
+
+and remove the matching `.kitchen/*.key` files.
 
 ## FAQ
 
