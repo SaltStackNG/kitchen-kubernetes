@@ -26,6 +26,7 @@ require 'kitchen/shell_out'
 require 'kitchen/transport/kubernetes'
 require 'kitchen-kubernetes/endpoint'
 require 'kitchen-kubernetes/helper'
+require 'kitchen-kubernetes/kubevirt'
 
 
 module Kitchen
@@ -40,6 +41,7 @@ module Kitchen
       include ShellOut
       include KitchenKubernetes::Helper
       include Kitchen::Multinode::Mixins::Driver
+      include KitchenKubernetes::Kubevirt
 
       kitchen_driver_api_version 2
       multinode_api_version 1
@@ -72,6 +74,8 @@ module Kitchen
       default_config :replace_ssh_transport, true
       default_config :rsync_command, 'rsync'
       default_config :rsync_image, 'kitchenkubernetes/rsync:3.1.2-r5'
+      # Settings of KubeVirt VM nodes, see KitchenKubernetes::Kubevirt::VM_DEFAULTS.
+      default_config :vm, {}
       # nil means auto-generate from kubectl_command and context.
       default_config :rsync_rsh, nil
 
@@ -157,6 +161,9 @@ module Kitchen
           if topology.multi_node? && node.name.length > MAX_NODE_NAME
             problems << "node #{node.name}: name must have at most #{MAX_NODE_NAME} characters"
           end
+          if topology.multi_node? && node_kind(node) == 'vm'
+            problems << "node #{node.name}: VM nodes in multi-node stands are not supported yet"
+          end
           unless node.options.nil? || node.options.empty?
             problems << "node #{node.name}: options are not supported by the kubernetes driver"
           end
@@ -170,9 +177,12 @@ module Kitchen
       def finalize_config!(instance)
         super.tap do
           configure_transport(instance)
-          # Test containers run as root and usually have no sudo installed.
-          [instance.provisioner, instance.verifier].each do |plugin|
-            plugin.send(:config).update(sudo: false) if plugin.send(:config).key?(:sudo)
+          # Test containers run as root and usually have no sudo installed;
+          # the VM user needs it.
+          if controller_kind == 'container'
+            [instance.provisioner, instance.verifier].each do |plugin|
+              plugin.send(:config).update(sudo: false) if plugin.send(:config).key?(:sudo)
+            end
           end
           # Leave room for the possibility of other provisioners in the future,
           # but force some options we need.
@@ -246,10 +256,26 @@ module Kitchen
           # kitchen-multinode-core rebuilds a transport per node from the
           # provided configuration, so the inherited settings go there too.
           provided.update(inherited)
-        elsif defined?(Kitchen::Transport::Ssh) && transport.is_a?(Kitchen::Transport::Ssh) && config[:replace_ssh_transport]
+        elsif defined?(Kitchen::Transport::Ssh) && transport.is_a?(Kitchen::Transport::Ssh) &&
+              config[:replace_ssh_transport] && controller_kind == 'container'
           debug('Replacing the ssh transport with kubernetes (set replace_ssh_transport: false to keep ssh)')
           instance.transport = Kitchen::Transport::Kubernetes.new(transport_settings.merge(kitchen_settings))
         end
+      end
+
+      # Kind of the node standard plugins reach: the controller, or the first
+      # node. Lenient, as it runs while Kitchen loads the configuration.
+      #
+      # @return [String]
+      def controller_kind
+        topology = multinode_topology
+        node_kind(topology.controller || topology.nodes.first)
+      rescue StandardError
+        multinode_capabilities.default_kind
+      end
+
+      def node_kind(node)
+        node.kind || multinode_capabilities.default_kind
       end
 
       # Driver settings the Kubernetes transport shares, with the namespace
@@ -350,7 +376,7 @@ module Kitchen
       # (see Base#create)
       def create(state)
         # Already created, we're good.
-        return if state[:pod_id]
+        return if state[:pod_id] || state[:hostname]
         # Reject topologies and transports this driver cannot serve before
         # any resource exists.
         topology = multinode_preflight!
@@ -358,9 +384,13 @@ module Kitchen
         @user_metadata = user_metadata(settings)
         chef_install? # Validate before creating anything.
         validate_images!
-        check_permissions!(settings, topology) if config[:check_permissions]
-        # Lock in our name with randomness and whatever.
+        vm = vm_settings if topology.nodes.any? { |node| node_kind(node) == 'vm' }
+        # Lock in our name with randomness and whatever. Kitchen evaluates the
+        # pod_name default on every access, so read it once.
         pod_id = config[:pod_name]
+        # The key goes into the cloud-init data, whose size is checked here.
+        prepare_vm_access(state, pod_id, vm) if vm
+        check_permissions!(settings, topology) if config[:check_permissions]
         namespace =
           if settings['mode'] == 'per_instance'
             ensure_instance_namespace(generate_namespace_name(settings['prefix']), state)
@@ -368,6 +398,7 @@ module Kitchen
             settings['name']
           end
         return create_stand(state, topology, namespace) if topology.multi_node?
+        return create_vm_instance(state, pod_id, topology.nodes.first, namespace, vm) if vm
         # Render the pod YAML and feed it to kubectl.
         pod_yaml = render_pod(pod_id)
         debug("Creating pod with YAML:\n#{pod_yaml}\n")
@@ -614,10 +645,20 @@ module Kitchen
         Kitchen::Multinode::Inventory.build(instance: instance.name, nodes: nodes).store(state)
       end
 
-      def create_resource(state, namespace, ref, manifest)
-        return if state[:kubernetes_resources].include?(ref)
-        run_command(kubectl_command('create', '--filename', '-', namespace: namespace), input: manifest)
+      # Create a resource unless state already records it. With output, the
+      # created resource is returned as JSON (fetched again when it already
+      # existed).
+      def create_resource(state, namespace, ref, manifest, output: false)
+        if state[:kubernetes_resources].include?(ref)
+          return output ? JSON.generate(kubectl_json('get', ref, '--output=json', namespace: namespace) || {}) : nil
+        end
+        args = ['create', '--filename', '-']
+        args << '--output=json' if output
+        # The JSON output is for us, not for the log.
+        options = output ? {input: manifest, live_stream: nil} : {input: manifest}
+        result = run_command(kubectl_command(*args, namespace: namespace), options)
         state[:kubernetes_resources] << ref
+        result
       end
 
       def stand_service_manifest(service, stand_id)
@@ -776,13 +817,20 @@ module Kitchen
         unless state[:kubernetes_resources].empty?
           run_command(kubectl_command('delete', *state[:kubernetes_resources], '--ignore-not-found', '--wait=false', namespace: namespace))
         end
-        %i{kubernetes_resources kubernetes_stand_id pod_id multinode}.each { |key| state.delete(key) }
+        forget_instance(state)
+      end
+
+      # Drop what create recorded, including the VM SSH key.
+      def forget_instance(state)
+        %i{kubernetes_resources kubernetes_stand_id pod_id multinode hostname username}.each { |key| state.delete(key) }
+        remove_ssh_key(state)
       end
 
       def delete_instance_namespace(state)
         run_command(kubectl_command('delete', 'namespace', state[:namespace], '--ignore-not-found', '--wait=false', namespace: nil))
         state.delete(:namespace)
         state.delete(:namespace_owned)
+        forget_instance(state)
       end
 
       def describe_status(status)

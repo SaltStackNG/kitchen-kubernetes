@@ -441,18 +441,22 @@ RSpec.describe Kitchen::Driver::Kubernetes do
         expect(problems('a' * 60 => {}, 'b' => {})).to include(match(/at most 54/))
       end
 
-      it 'rejects backend options it does not understand' do
+      it 'rejects VM nodes in multi-node stands for now' do
+      expect(problems('a' => {kind: 'vm'}, 'b' => {})).to include(match(/VM nodes in multi-node stands/))
+    end
+
+    it 'rejects backend options it does not understand' do
         expect(problems('a' => {options: {gpu: true}}, 'b' => {})).to include(match(/options/))
       end
     end
 
     context 'with a topology the driver cannot provide' do
-      let(:driver_config) { {pod_name: 'mypod', topology: {nodes: {'a' => {kind: 'vm'}}}} }
+      let(:driver_config) { {pod_name: 'mypod', topology: {nodes: {'a' => {kind: 'system_container'}}}} }
 
       it 'is rejected before anything is created' do
         instance
         expect(driver).not_to receive(:run_command)
-        expect { driver.create({}) }.to raise_error(Kitchen::UserError, /vm/)
+        expect { driver.create({}) }.to raise_error(Kitchen::UserError, /system_container/)
       end
     end
 
