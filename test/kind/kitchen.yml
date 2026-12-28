@@ -53,7 +53,7 @@ suites:
 - name: multinode
   driver:
     # Merged with the common block: its name is ignored with a warning.
-    namespace: {mode: per_instance}
+    namespace: {mode: per_instance, prefix: kitchen-mn}
     topology:
       controller: control
       nodes:

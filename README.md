@@ -66,13 +66,16 @@ driver:
   namespace:
     mode: shared        # shared (default) or per_instance
     name: kitchen-ci    # shared only; omit to use the kubeconfig context's namespace
+    prefix: kitchen     # per_instance only (default: kitchen)
 ```
 
 * `mode: shared` runs every instance in one existing namespace (`name`). Only the
   pods and services an instance created are deleted on destroy.
 * `mode: per_instance` creates a namespace for each instance and deletes it, with
   everything in it, on destroy or when create fails. This needs permission to create
-  and delete namespaces.
+  and delete namespaces. Namespaces are named `<prefix>-<instance>-<random>`, with the
+  instance part shortened to fit 63 characters. The prefix must be at most 40
+  lowercase letters, digits and `-`, starting with a letter.
 
 `namespace: kitchen-ci` is short for `{mode: shared, name: kitchen-ci}`. Kitchen deep
 merges the common, platform and suite `driver` blocks, so settings of the other mode

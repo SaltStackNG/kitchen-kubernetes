@@ -216,15 +216,18 @@ RSpec.describe Kitchen::Driver::Kubernetes do
         driver.create(state)
         ns_cmd, ns_yaml = calls[0]
         expect(ns_cmd).to include('create', '--filename', '-')
-        expect(YAML.safe_load(ns_yaml)).to include('kind' => 'Namespace', 'metadata' => include('name' => 'mypod', 'labels' => include('heritage' => 'kitchen-kubernetes')))
-        expect(calls[1][0]).to include('--namespace', 'mypod', 'create')
-        expect(state).to include(pod_id: 'mypod', namespace: 'mypod', namespace_owned: true)
+        namespace = YAML.safe_load(ns_yaml)
+        name = namespace['metadata']['name']
+        expect(namespace).to include('kind' => 'Namespace', 'metadata' => include('labels' => include('heritage' => 'kitchen-kubernetes')))
+        expect(calls[1][0]).to include('--namespace', name, 'create')
+        expect(state).to include(pod_id: 'mypod', namespace: name, namespace_owned: true)
       end
 
       it 'deletes the whole namespace when create fails' do
         statuses.push(pod_json('Failed'))
         expect { driver.create(state) }.to raise_error(Kitchen::ActionFailed)
-        expect(calls.last[0]).to include('delete', 'namespace', 'mypod')
+        name = YAML.safe_load(calls.first[1])['metadata']['name']
+        expect(calls.last[0]).to include('delete', 'namespace', name)
         expect(calls.map(&:first)).not_to include(include('pod'))
       end
 
@@ -467,6 +470,55 @@ RSpec.describe Kitchen::Driver::Kubernetes do
         driver.create(state)
         expect(created_kinds).to eq %w{Namespace Pod}
         expect(state).to include(namespace_owned: true)
+      end
+    end
+
+    describe 'generated namespace names' do
+      let(:mode) { {mode: 'per_instance'} }
+      let(:driver_config) { {pod_name: 'mypod', pod_ready_timeout: 0, namespace: mode} }
+      let(:name) do
+        driver.create(state)
+        YAML.safe_load(calls.first[1])['metadata']['name']
+      end
+
+      it 'are <prefix>-<instance>-<random> with prefix kitchen by default' do
+        expect(name).to match(/\Akitchen-default-centos-7-[a-z0-9]{8}\z/)
+      end
+
+      it 'do not include the login or host name of the runner' do
+        allow(Etc).to receive(:getlogin).and_return('someone')
+        allow(Socket).to receive(:gethostname).and_return('somehost')
+        expect(name).not_to include('someone')
+        expect(name).not_to include('somehost')
+      end
+
+      context 'with a prefix' do
+        let(:mode) { {mode: 'per_instance', prefix: 'team-salt'} }
+
+        it 'start with it' do
+          expect(name).to match(/\Ateam-salt-default-centos-7-[a-z0-9]{8}\z/)
+        end
+      end
+
+      context 'with a long instance name' do
+        let(:suite) { Kitchen::Suite.new(name: 'Very_Long.' + 'x' * 60) }
+
+        it 'are shortened to a valid namespace name that keeps the random suffix' do
+          expect(name.length).to be <= 63
+          expect(name).to match(/\A[a-z0-9]([-a-z0-9]*[a-z0-9])?\z/)
+          expect(name).to match(/\Akitchen-very-longx+-[a-z0-9]{8}\z/)
+        end
+      end
+
+      ['Team', '-team', 'team-', 'team_salt', 'x' * 41, 42].each do |prefix|
+        context "with the invalid prefix #{prefix.inspect}" do
+          let(:mode) { {mode: 'per_instance', prefix: prefix} }
+
+          it 'is rejected before anything is created' do
+            expect { driver.create(state) }.to raise_error(Kitchen::UserError, /prefix/)
+            expect(calls).to be_empty
+          end
+        end
       end
     end
 

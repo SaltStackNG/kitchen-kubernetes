@@ -237,6 +237,10 @@ module Kitchen
         %i{kitchen_root test_base_path log_level}.select { |key| config.key?(key) }.to_h { |key| [key, config[key]] }
       end
 
+      DEFAULT_NAMESPACE_PREFIX = 'kitchen'.freeze
+      # Leaves room for part of the instance name and the random suffix.
+      MAX_NAMESPACE_PREFIX = 40
+      NAMESPACE_PREFIX_PATTERN = /\A[a-z]([-a-z0-9]*[a-z0-9])?\z/.freeze
       NAMESPACE_MODES = %w{shared per_instance}.freeze
       NAMESPACE_KEYS = %w{mode name prefix}.freeze
       # Settings that only apply to one mode.
@@ -295,6 +299,13 @@ module Kitchen
           next if !settings.key?(key) || settings[key].nil? || settings[key].is_a?(String)
           raise UserError, "namespace #{key} must be a string"
         end
+        if settings['mode'] == 'per_instance'
+          settings['prefix'] ||= DEFAULT_NAMESPACE_PREFIX
+          unless settings['prefix'] =~ NAMESPACE_PREFIX_PATTERN && settings['prefix'].length <= MAX_NAMESPACE_PREFIX
+            raise UserError, 'namespace prefix must start with a lowercase letter, contain only lowercase letters, ' \
+                             "digits and '-', not end with '-' and have at most #{MAX_NAMESPACE_PREFIX} characters"
+          end
+        end
         NAMESPACE_MODE_KEYS.each do |mode, keys|
           next if mode == settings['mode']
           keys.each do |key|
@@ -317,7 +328,12 @@ module Kitchen
         chef_install? # Validate before creating anything.
         # Lock in our name with randomness and whatever.
         pod_id = config[:pod_name]
-        namespace = settings['mode'] == 'per_instance' ? ensure_instance_namespace(pod_id, state) : settings['name']
+        namespace =
+          if settings['mode'] == 'per_instance'
+            ensure_instance_namespace(generate_namespace_name(settings['prefix']), state)
+          else
+            settings['name']
+          end
         return create_stand(state, topology, namespace) if topology.multi_node?
         # Render the pod YAML and feed it to kubectl.
         pod_yaml = render_pod(pod_id)
@@ -493,6 +509,17 @@ module Kitchen
               KitchenKubernetes::Endpoint.build(pod: pod_id, namespace: namespace, context: config[:context]),
           },
         }
+      end
+
+      # Name for a per-instance namespace: <prefix>-<instance>-<random>, with
+      # the instance part shortened to fit 63 characters.
+      #
+      # @return [String]
+      def generate_namespace_name(prefix)
+        suffix = Array.new(8) { rand(36).to_s(36) }.join
+        room = 63 - prefix.length - suffix.length - 2
+        part = instance.name.downcase.gsub(/[^a-z0-9]+/, '-')[0, room].gsub(/\A-+|-+\z/, '')
+        [prefix, part, suffix].reject(&:empty?).join('-')
       end
 
       # Create the namespace owned by this instance, or reuse the one left in
