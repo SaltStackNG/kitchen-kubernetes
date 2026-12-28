@@ -1,0 +1,12 @@
+# Used by run.sh: a service account that may only get and create pods must
+# be stopped by the permission preflight before anything is created.
+driver:
+  name: kubernetes
+  context: kitchen-limited
+  namespace: kitchen-functional
+provisioner:
+  name: shell
+platforms:
+- name: debian-12
+suites:
+- name: limited

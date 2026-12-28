@@ -25,6 +25,8 @@ require 'kitchen/multinode/contract_testing/rspec'
 
 RSpec.describe Kitchen::Driver::Kubernetes do
   after { FileUtils.remove_entry(kitchen_root) }
+  # Permission checks have their own examples; elsewhere everything is allowed.
+  before { allow_any_instance_of(described_class).to receive(:permission?).and_return(true) }
 
   let(:logged_output) { StringIO.new }
   let(:logger) { Logger.new(logged_output) }
@@ -566,6 +568,97 @@ RSpec.describe Kitchen::Driver::Kubernetes do
           expect { driver.create(state) }.to raise_error(Kitchen::UserError, /namespace/)
           expect(calls).to be_empty
         end
+      end
+    end
+  end
+
+  describe 'permission preflight' do
+    let(:calls) { [] }
+    let(:checks) { [] }
+    let(:denied) { [] }
+    let(:can_i_error) { nil }
+    let(:state) { {} }
+
+    before do
+      allow_any_instance_of(described_class).to receive(:permission?).and_call_original
+      instance
+      allow(driver).to receive(:sleep)
+      allow(driver).to receive(:run_command) { |*args| calls << args[0] }
+      allow(Mixlib::ShellOut).to receive(:new) do |cmd|
+        if cmd.include?('can-i')
+          verb, resource = cmd[(cmd.index('can-i') + 1), 2]
+          subresource = cmd.find { |arg| arg.start_with?('--subresource=') }&.split('=', 2)&.last
+          check = [verb, [resource, subresource].compact.join('/')]
+          checks << [check.join(' '), cmd.include?('--namespace') ? cmd[cmd.index('--namespace') + 1] : nil]
+          if can_i_error
+            double('shellout', run_command: nil, error?: true, stdout: '', stderr: can_i_error, exitstatus: 1)
+          else
+            no = denied.include?(check.join(' '))
+            double('shellout', run_command: nil, error?: no, stdout: no ? "no\n" : "yes\n", stderr: '', exitstatus: no ? 1 : 0)
+          end
+        else
+          double('shellout', run_command: nil, error?: false, stdout: {status: {phase: 'Running'}}.to_json)
+        end
+      end
+    end
+
+    context 'in a shared namespace' do
+      let(:driver_config) { {pod_name: 'mypod', pod_ready_timeout: 0, context: 'ctx', namespace: 'ci'} }
+
+      it 'checks the pod permissions in that namespace before creating' do
+        driver.create(state)
+        expect(checks).to contain_exactly(['create pods', 'ci'], ['get pods', 'ci'], ['delete pods', 'ci'], ['create pods/exec', 'ci'])
+        expect(calls).not_to be_empty
+      end
+    end
+
+    context 'for a multi-node stand' do
+      let(:driver_config) { {pod_name: 'mypod', pod_ready_timeout: 0, namespace: 'ci', topology: {nodes: {'a' => {}, 'b' => {}}}} }
+
+      it 'also checks the service permissions' do
+        driver.create(state)
+        expect(checks.map(&:first)).to include('create services', 'delete services')
+      end
+    end
+
+    context 'with a namespace per instance' do
+      let(:driver_config) { {pod_name: 'mypod', pod_ready_timeout: 0, namespace: {mode: 'per_instance'}} }
+
+      it 'checks the namespace permissions cluster-wide' do
+        driver.create(state)
+        expect(checks).to contain_exactly(['create namespaces', nil], ['delete namespaces', nil])
+      end
+    end
+
+    context 'when permissions are missing' do
+      let(:driver_config) { {pod_name: 'mypod', pod_ready_timeout: 0, namespace: 'ci'} }
+      let(:denied) { ['create pods/exec', 'delete pods'] }
+
+      it 'lists all of them in one error before anything is created' do
+        expect { driver.create(state) }.to raise_error(Kitchen::UserError) { |error|
+          expect(error.message).to include('create pods/exec', 'delete pods', 'ci')
+          expect(error.message).not_to include('get pods')
+        }
+        expect(calls).to be_empty
+      end
+    end
+
+    context 'when kubectl auth can-i fails' do
+      let(:driver_config) { {pod_name: 'mypod', pod_ready_timeout: 0} }
+      let(:can_i_error) { 'Unable to connect to the server' }
+
+      it 'reports it before anything is created' do
+        expect { driver.create(state) }.to raise_error(Kitchen::UserError, /Unable to connect/)
+        expect(calls).to be_empty
+      end
+    end
+
+    context 'with check_permissions disabled' do
+      let(:driver_config) { {pod_name: 'mypod', pod_ready_timeout: 0, check_permissions: false} }
+
+      it 'does not ask' do
+        driver.create(state)
+        expect(checks).to be_empty
       end
     end
   end

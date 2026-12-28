@@ -50,6 +50,8 @@ module Kitchen
       default_config :chef_install, 'auto'
       default_config :chef_image, 'chef/chef'
       default_config :chef_version, 'latest'
+      # Check RBAC permissions with kubectl auth can-i before creating anything.
+      default_config :check_permissions, true
       default_config :context, nil
       default_config :image_pull_policy, nil
       default_config :image_pull_secrets, nil
@@ -331,6 +333,7 @@ module Kitchen
         settings = namespace_settings
         @user_metadata = user_metadata(settings)
         chef_install? # Validate before creating anything.
+        check_permissions!(settings, topology) if config[:check_permissions]
         # Lock in our name with randomness and whatever.
         pod_id = config[:pod_name]
         namespace =
@@ -378,6 +381,47 @@ module Kitchen
         labels["#{LABEL_PREFIX}stand"] = stand_id if stand_id
         labels["#{LABEL_PREFIX}node"] = node if node
         labels
+      end
+
+      # What the driver does with kubectl, per namespace mode. Permissions
+      # inside a per-instance namespace cannot be checked before it exists.
+      #
+      # @return [Array<Array(String, String)>] verb and resource pairs
+      def required_permissions(settings, topology)
+        if settings['mode'] == 'per_instance'
+          [%w{create namespaces}, %w{delete namespaces}]
+        else
+          checks = [%w{create pods}, %w{get pods}, %w{delete pods}, %w{create pods/exec}]
+          checks += [%w{create services}, %w{delete services}] if topology.multi_node?
+          checks
+        end
+      end
+
+      # Raise one error listing every missing permission.
+      def check_permissions!(settings, topology)
+        namespace = settings['mode'] == 'per_instance' ? nil : settings['name']
+        missing = required_permissions(settings, topology).reject do |verb, resource|
+          permission?(verb, resource, namespace)
+        end
+        return if missing.empty?
+        where = namespace ? "namespace #{namespace}" : (settings['mode'] == 'per_instance' ? 'the cluster' : 'the default namespace')
+        raise UserError, "kitchen-kubernetes lacks Kubernetes permissions in #{where}" \
+                         "#{config[:context] ? " (context #{config[:context]})" : ''}:\n" \
+                         "#{missing.map { |verb, resource| "  - #{verb} #{resource}" }.join("\n")}\n" \
+                         'Grant them, or set check_permissions: false if kubectl auth can-i is not reliable on this cluster.'
+      end
+
+      # @return [Boolean] whether kubectl auth can-i allows it
+      def permission?(verb, resource, namespace)
+        resource, subresource = resource.split('/', 2)
+        args = ['auth', 'can-i', verb, resource]
+        args << "--subresource=#{subresource}" if subresource
+        cmd = Mixlib::ShellOut.new(kubectl_command(*args, namespace: namespace))
+        cmd.run_command
+        answer = cmd.stdout.strip
+        return true if !cmd.error? && answer == 'yes'
+        return false if answer == 'no'
+        raise UserError, "kubectl auth can-i #{verb} #{resource} failed: #{cmd.stderr.strip}"
       end
 
       # Annotations the driver puts on pods.

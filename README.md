@@ -41,6 +41,7 @@ driver:
 
 * `cache_path` - Host path for the Chef installation cache. See [below](#chef-install). *(default: /data/chef/%{chef_version})*
 * `cache_volume` - Kubernetes [volume](https://kubernetes.io/docs/api-reference/v1.8/#volume-v1-core) description for the Chef install volume. *(default: auto-generated)*
+* `check_permissions` - Check the needed Kubernetes permissions with `kubectl auth can-i` before creating anything, see [Permissions](#permissions). *(default: true)*
 * `chef_install` - Add the Chef install init container and volume: `auto` (only for Chef provisioners), `true` or `false`. *(default: auto)*
 * `chef_image` - Docker data image to get the Chef installation from. *(default: chef/chef)*
 * `chef_version` - Version of the Chef data image to use. *(default: latest)*
@@ -85,6 +86,19 @@ merges the common, platform and suite `driver` blocks, so settings of the other 
 can be left over (for example a common `name` under a suite's `mode: per_instance`);
 they are ignored with a warning. Unknown settings or modes are rejected before anything
 is created.
+
+## Permissions
+
+Before creating anything the driver asks `kubectl auth can-i` for the permissions it
+needs and reports all missing ones in one error:
+
+| Namespace mode | Permissions |
+|---|---|
+| `shared` | `create`, `get`, `delete` on `pods` and `create` on `pods/exec` in the namespace; for multi-node stands also `create` and `delete` on `services` |
+| `per_instance` | `create` and `delete` on `namespaces` (rights inside the new namespace cannot be checked before it exists) |
+
+Set `check_permissions: false` if `kubectl auth can-i` does not give reliable answers
+on your cluster.
 
 ## Labels and annotations
 

@@ -15,6 +15,21 @@ kubectl --context "kind-$CLUSTER" create namespace kitchen-functional --dry-run=
   | kubectl --context "kind-$CLUSTER" apply -f -
 cleanup() { [ -n "${KEEP_CLUSTER:-}" ] || kind delete cluster --name "$CLUSTER" --kubeconfig "$KUBECONFIG"; }
 trap cleanup EXIT
+# The permission preflight stops an account without enough RBAC rights.
+if [ -z "$*" ] || echo "$*" | grep -q limited; then
+  k() { kubectl --context "kind-$CLUSTER" -n kitchen-functional "$@"; }
+  k create serviceaccount kitchen-limited --dry-run=client -o yaml | k apply -f - >/dev/null
+  k create role kitchen-limited --verb=get,create --resource=pods --dry-run=client -o yaml | k apply -f - >/dev/null
+  k create rolebinding kitchen-limited --role=kitchen-limited --serviceaccount=kitchen-functional:kitchen-limited \
+    --dry-run=client -o yaml | k apply -f - >/dev/null
+  kubectl config set-credentials kitchen-limited --token="$(k create token kitchen-limited)" >/dev/null
+  kubectl config set-context kitchen-limited --cluster="kind-$CLUSTER" --user=kitchen-limited >/dev/null
+  out=$(cd limited && KITCHEN_YAML=kitchen.yml bundle exec kitchen create 2>&1 || true)
+  (cd limited && KITCHEN_YAML=kitchen.yml bundle exec kitchen destroy >/dev/null 2>&1 || true)
+  echo "$out" | grep -q 'lacks Kubernetes permissions' && echo "$out" | grep -q -- '- create pods/exec'
+  test -z "$(k get pods -l kitchen-kubernetes/instance=limited-debian-12 -o name)"
+  echo "permissions ok"
+fi
 # Labels and annotations reach the API server.
 if [ -z "$*" ] || echo "$*" | grep -q isolated; then
   KITCHEN_YAML=kitchen.yml bundle exec kitchen create isolated-debian-12 >/dev/null
