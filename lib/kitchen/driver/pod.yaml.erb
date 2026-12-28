@@ -26,6 +26,7 @@ metadata:
     coderanger.net/kitchen-created-by: <%= Etc.getlogin || 'unknown' %>
     coderanger.net/kitchen-created-on: <%= Socket.gethostname %>
 spec:
+  <%- if chef_install? -%>
   initContainers:
   - name: chef
     image: <%= config[:chef_image] %>:<%= config[:chef_version] %>
@@ -37,6 +38,7 @@ spec:
     volumeMounts:
     - mountPath: /mnt/chef
       name: chef
+  <%- end -%>
   containers:
   - name: default
     image: <%= config[:image] %>
@@ -52,8 +54,10 @@ spec:
     command: ["/bin/sh", "-c", "trap 'exit 0' TERM; sleep 2147483647 & wait"]
     <%- end -%>
     volumeMounts:
+    <%- if chef_install? -%>
     - mountPath: /opt/chef
       name: chef
+    <%- end -%>
     - mountPath: /tmp/kitchen
       name: kitchen
     <%- if config[:init_system] == 'systemd' -%>
@@ -73,7 +77,9 @@ spec:
     - mountPath: /tmp/kitchen
       name: kitchen
   volumes:
+  <%- if chef_install? -%>
   - <%= {name: 'chef'}.merge(config[:cache_volume]).to_json %>
+  <%- end -%>
   - name: kitchen
     emptyDir: {}
   <%- if config[:init_system] == 'systemd' -%>

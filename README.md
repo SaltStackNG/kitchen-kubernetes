@@ -41,6 +41,7 @@ driver:
 
 * `cache_path` - Host path for the Chef installation cache. See [below](#chef-install). *(default: /data/chef/%{chef_version})*
 * `cache_volume` - Kubernetes [volume](https://kubernetes.io/docs/api-reference/v1.8/#volume-v1-core) description for the Chef install volume. *(default: auto-generated)*
+* `chef_install` - Add the Chef install init container and volume: `auto` (only for Chef provisioners), `true` or `false`. *(default: auto)*
 * `chef_image` - Docker data image to get the Chef installation from. *(default: chef/chef)*
 * `chef_version` - Version of the Chef data image to use. *(default: latest)*
 * `context` - Kubectl configuration context to use. *(default: current-context)*
@@ -58,6 +59,9 @@ driver:
 * `rsync_rsh` - Remote shell command rsync uses to reach the pod. *(default: auto-generated from `kubectl_command` and `context`)*
 
 ## Chef Install
+
+This only applies when the pod gets a Chef install, see the `chef_install` option; by
+default that is the case only for Chef provisioners.
 
 In a similar fashion to [`kitchen-dokken`](https://github.com/someara/kitchen-dokken/),
 this driver uses the `chef/chef` Docker Hub images instead of the normal Chef

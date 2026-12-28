@@ -39,6 +39,8 @@ module Kitchen
       include KitchenKubernetes::Helper
 
       default_config :cache_path, '/data/chef/%{chef_version}'
+      # auto: only for Chef provisioners; true/false: always/never.
+      default_config :chef_install, 'auto'
       default_config :chef_image, 'chef/chef'
       default_config :chef_version, 'latest'
       default_config :context, nil
@@ -155,6 +157,21 @@ module Kitchen
         end
       end
 
+      CHEF_INSTALL_VALUES = [true, false, 'auto'].freeze
+
+      # Whether the pod gets the Chef install init container and volume.
+      #
+      # @return [Boolean]
+      def chef_install?
+        value = config[:chef_install]
+        value = value.to_s if value.is_a?(Symbol)
+        unless CHEF_INSTALL_VALUES.include?(value)
+          raise UserError, "chef_install must be one of true, false or auto, got #{value.inspect}"
+        end
+        return value unless value == 'auto'
+        !!(defined?(Kitchen::Provisioner::ChefBase) && instance.provisioner.is_a?(Kitchen::Provisioner::ChefBase))
+      end
+
       # Kitchen picks ssh when kitchen.yml has no transport section, and an
       # explicit `name: ssh` looks the same, so ssh is replaced unless
       # replace_ssh_transport is false. Any other explicitly chosen transport
@@ -181,6 +198,7 @@ module Kitchen
           raise UserError, 'namespace and namespace_per_instance are mutually exclusive: ' \
                            'namespace_per_instance creates its own namespace for each instance'
         end
+        chef_install? # Validate before creating anything.
         # Lock in our name with randomness and whatever.
         pod_id = config[:pod_name]
         namespace = config[:namespace_per_instance] ? ensure_instance_namespace(pod_id, state) : config[:namespace]

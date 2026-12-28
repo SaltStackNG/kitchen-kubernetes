@@ -266,6 +266,48 @@ RSpec.describe Kitchen::Driver::Kubernetes do
     it 'renders image pull secrets' do
       expect(pod['spec']['imagePullSecrets']).to eq [{'name' => 'regcred'}]
     end
+
+    describe 'Chef install' do
+      let(:chef_parts) do
+        {
+          init: pod['spec'].key?('initContainers'),
+          volume: volumes.key?('chef'),
+          mount: default_container['volumeMounts'].any? { |m| m['mountPath'] == '/opt/chef' },
+        }
+      end
+
+      it 'is skipped for non-Chef provisioners by default' do
+        expect(chef_parts).to eq(init: false, volume: false, mount: false)
+      end
+
+      context 'with a Chef provisioner' do
+        let(:provisioner) do
+          stub_const('Kitchen::Provisioner::ChefBase', Class.new(Kitchen::Provisioner::Base))
+          Kitchen::Provisioner::ChefBase.new(common_config)
+        end
+
+        it 'is added by default' do
+          expect(chef_parts).to eq(init: true, volume: true, mount: true)
+        end
+
+        it 'can be disabled' do
+          driver_config[:chef_install] = false
+          expect(chef_parts).to eq(init: false, volume: false, mount: false)
+        end
+      end
+
+      it 'can be forced on' do
+        driver_config[:chef_install] = true
+        expect(chef_parts).to eq(init: true, volume: true, mount: true)
+      end
+
+      it 'rejects unknown values before creating anything' do
+        driver_config[:chef_install] = 'sometimes'
+        instance
+        expect(driver).not_to receive(:run_command)
+        expect { driver.create({}) }.to raise_error(Kitchen::UserError, /chef_install/)
+      end
+    end
   end
 
   describe 'pod_name' do
