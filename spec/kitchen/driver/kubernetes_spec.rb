@@ -169,8 +169,10 @@ RSpec.describe Kitchen::Driver::Kubernetes do
       instance
       allow(driver).to receive(:sleep)
       allow(driver).to receive(:run_command)
-      allow(Mixlib::ShellOut).to receive(:new) do
-        double('shellout', run_command: nil, error?: false, stdout: statuses.shift || statuses_fallback)
+      allow(Mixlib::ShellOut).to receive(:new) do |cmd|
+        # Service account polls of new namespaces do not consume pod statuses.
+        stdout = cmd.include?('serviceaccount') ? '{}' : statuses.shift || statuses_fallback
+        double('shellout', run_command: nil, error?: false, stdout: stdout)
       end
     end
     let(:statuses_fallback) { pod_json('Pending') }
@@ -223,6 +225,46 @@ RSpec.describe Kitchen::Driver::Kubernetes do
         expect(namespace).to include('kind' => 'Namespace', 'metadata' => include('labels' => include('heritage' => 'kitchen-kubernetes')))
         expect(calls[1][0]).to include('--namespace', name, 'create')
         expect(state).to include(pod_id: 'mypod', namespace: name, namespace_owned: true)
+      end
+
+      describe 'waiting for the default service account' do
+        let(:driver_config) { {pod_name: 'mypod', pod_ready_timeout: 600, namespace_per_instance: true} }
+        let(:events) { [] }
+        let(:missing_polls) { 2 }
+
+        before do
+          polls = 0
+          allow(driver).to receive(:run_command) do |*args|
+            calls << [args[0], (args[1] || {})[:input]]
+            events << (args[0].include?('namespace') && args[0].include?('delete') ? :delete_namespace : :create)
+          end
+          allow(Mixlib::ShellOut).to receive(:new) do |cmd|
+            if cmd.include?('serviceaccount')
+              polls += 1
+              events << :service_account_poll
+              found = polls > missing_polls
+              double('shellout', run_command: nil, error?: !found, stdout: found ? '{}' : '', stderr: '')
+            else
+              double('shellout', run_command: nil, error?: false, stdout: {status: {phase: 'Running'}}.to_json)
+            end
+          end
+          allow(driver).to receive(:sleep)
+        end
+
+        it 'creates the pod only once the service account exists' do
+          driver.create(state)
+          expect(events).to eq %i{create service_account_poll service_account_poll service_account_poll create}
+        end
+
+        context 'when it never appears' do
+          let(:driver_config) { {pod_name: 'mypod', pod_ready_timeout: 0, namespace_per_instance: true} }
+          let(:missing_polls) { Float::INFINITY }
+
+          it 'fails, names the service account and deletes the namespace' do
+            expect { driver.create(state) }.to raise_error(Kitchen::ActionFailed, /service account default/)
+            expect(events.last).to eq :delete_namespace
+          end
+        end
       end
 
       it 'deletes the whole namespace when create fails' do

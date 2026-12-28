@@ -680,7 +680,24 @@ module Kitchen
         run_command(kubectl_command('create', '--filename', '-', namespace: nil), input: manifest.to_json)
         state[:namespace] = name
         state[:namespace_owned] = true
+        wait_for_service_account(name)
         name
+      end
+
+      # Pods are rejected until Kubernetes has created the default service
+      # account of a new namespace, so wait for it (up to pod_ready_timeout).
+      def wait_for_service_account(namespace)
+        start_time = Time.now
+        loop do
+          cmd = Mixlib::ShellOut.new(kubectl_command('get', 'serviceaccount', 'default', '--output=json', namespace: namespace))
+          cmd.run_command
+          return unless cmd.error?
+          if Time.now - start_time >= config[:pod_ready_timeout]
+            raise ActionFailed, "service account default did not appear in namespace #{namespace} " \
+                                "within #{config[:pod_ready_timeout]} seconds"
+          end
+          sleep(1)
+        end
       end
 
       # Best-effort removal of whatever a failed create left behind.
