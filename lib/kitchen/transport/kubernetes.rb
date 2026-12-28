@@ -39,6 +39,8 @@ module Kitchen
           pod_id: state[:pod_id],
           kubectl_command: config[:kubectl_command],
           context: config[:context],
+          # The driver records the namespace it used; fall back to config.
+          namespace: state[:namespace] || config[:namespace],
           rsync_command: config[:rsync_command],
           rsync_rsh: config[:rsync_rsh],
           log_level: config[:log_level],

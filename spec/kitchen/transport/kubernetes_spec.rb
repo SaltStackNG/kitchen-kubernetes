@@ -50,6 +50,44 @@ RSpec.describe Kitchen::Transport::Kubernetes do
     end
   end
 
+  describe 'namespace' do
+    def kubectl_args(conn)
+      cmd = nil
+      allow(conn).to receive(:run_command) { |c| cmd = c }
+      conn.execute('true')
+      cmd
+    end
+
+    it 'is omitted when not configured' do
+      expect(kubectl_args(connection)).not_to include('--namespace')
+    end
+
+    context 'when configured' do
+      before { transport_config[:namespace] = 'kitchen-ns' }
+
+      it 'is passed to exec' do
+        expect(kubectl_args(connection).first(5)).to eq ['/opt/bin/kubectl', '--context', 'my-ctx', '--namespace', 'kitchen-ns']
+      end
+
+      it 'is passed to login' do
+        expect(connection.login_command.arguments.first(4)).to eq ['--context', 'my-ctx', '--namespace', 'kitchen-ns']
+      end
+
+      it 'is passed to the rsync remote shell' do
+        cmd = nil
+        allow(connection).to receive(:run_command) { |c| cmd = c }
+        connection.upload(['/local/file'], '/tmp/kitchen')
+        expect(cmd[cmd.index('--rsh') + 1]).to include('kitchen-ns')
+      end
+
+      it 'is overridden by the namespace recorded in state' do
+        conn = transport.connection(pod_id: 'mypod', namespace: 'from-state')
+        expect(kubectl_args(conn)).to include('--namespace', 'from-state')
+        expect(kubectl_args(conn)).not_to include('kitchen-ns')
+      end
+    end
+  end
+
   describe 'Connection#login_command' do
     it 'uses the configured kubectl and context' do
       login = connection.login_command

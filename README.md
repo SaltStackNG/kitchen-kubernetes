@@ -47,6 +47,7 @@ driver:
 * `image` - Docker image for the main container in the pod, where Chef is run. *(default: based on the platform name and version)*
 * `init_system` - Init system to activate in the default container. See #systemd. *(default: nil)*
 * `kubectl_command` - Path to the `kubectl` command to use. *(default: kubectl)*
+* `namespace` - Namespace for the test pod. *(default: the kubeconfig context's namespace)*
 * `pod_name` - Name of the generated pod. *(default: auto-generate)*
 * `pod_ready_timeout` - Seconds to wait for the pod to reach `Running` before failing. *(default: 600)*
 * `pod_template` - Path to the Erb template to create the pod. See [below](#pod). *(default: internal)*

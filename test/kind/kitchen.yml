@@ -2,6 +2,7 @@
 driver:
   name: kubernetes
   context: kind-kitchen-k8s
+  namespace: kitchen-functional
 
 provisioner:
   name: shell

@@ -10,6 +10,8 @@ mkdir -p .kitchen
 if ! kind get clusters | grep -qx "$CLUSTER"; then
   kind create cluster --name "$CLUSTER" --kubeconfig "$KUBECONFIG" --wait 120s
 fi
+kubectl --context "kind-$CLUSTER" create namespace kitchen-functional --dry-run=client -o yaml \
+  | kubectl --context "kind-$CLUSTER" apply -f -
 cleanup() { [ -n "${KEEP_CLUSTER:-}" ] || kind delete cluster --name "$CLUSTER" --kubeconfig "$KUBECONFIG"; }
 trap cleanup EXIT
 KITCHEN_YAML=kitchen.yml bundle exec kitchen test --concurrency 3 --destroy always "$@"

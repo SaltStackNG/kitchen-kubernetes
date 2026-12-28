@@ -46,6 +46,7 @@ module Kitchen
       default_config :image_pull_secrets, nil
       default_config :init_system, nil
       default_config :kubectl_command, 'kubectl'
+      default_config :namespace, nil
       default_config :pod_ready_timeout, 600
       default_config :pod_template, File.expand_path('../pod.yaml.erb', __FILE__)
       default_config :rsync_command, 'rsync'
@@ -144,6 +145,7 @@ module Kitchen
                 'backend' => 'kubernetes_hack',
                 'logger' => logger,
                 'pod' => config_data[:pod_id],
+                'namespace' => config_data[:namespace] || _config[:namespace],
                 'container' => 'default',
                 'kubectl_path' => _config[:kubectl_command],
                 'context' => _config[:context],
@@ -167,8 +169,10 @@ module Kitchen
         run_command(kubectl_command('create', '--filename', '-'), input: pod_yaml)
         # Wait until the pod reaches Running status.
         wait_for_pod(pod_id)
-        # Save the pod ID.
+        # Save the pod ID and where it lives, so later actions target the
+        # same namespace even if the configuration changes.
         state[:pod_id] = pod_id
+        state[:namespace] = config[:namespace] if config[:namespace]
       rescue Exception => ex
         # If something goes wrong, try to clean up.
         if pod_id
@@ -237,7 +241,7 @@ module Kitchen
       # (see Base#destroy)
       def destroy(state)
         return unless state[:pod_id]
-        run_command(kubectl_command('delete', 'pod', state[:pod_id], '--now'))
+        run_command(kubectl_command('delete', 'pod', state[:pod_id], '--now', namespace: state[:namespace] || config[:namespace]))
         # Explicitly not waiting for the delete to finish, if k8s has problems
         # with deletes in the future, I can add a wait here.
       rescue ShellCommandFailed => ex

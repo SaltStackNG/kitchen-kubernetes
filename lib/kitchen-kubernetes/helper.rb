@@ -32,11 +32,21 @@ module KitchenKubernetes
       end
     end
 
-    def kubectl_command(*cmd)
+    # Build a kubectl command line with the configured context and namespace.
+    #
+    # @param cmd [Array<String>] kubectl subcommand and arguments
+    # @param namespace [String, nil] namespace override, defaults to the
+    #   configured namespace (nil means kubeconfig's default)
+    # @return [Array<String>]
+    def kubectl_command(*cmd, namespace: kube_options[:namespace])
       out = [kube_options[:kubectl_command]]
       if kube_options[:context]
         out << '--context'
         out << kube_options[:context]
+      end
+      if namespace
+        out << '--namespace'
+        out << namespace
       end
       out.concat(cmd)
       out

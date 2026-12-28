@@ -78,6 +78,17 @@ RSpec.describe Kitchen::Driver::Kubernetes do
       expect(runner_options).to include('kubectl_path' => '/opt/bin/kubectl', 'context' => 'my-ctx')
     end
 
+    it 'passes the namespace' do
+      driver_config[:namespace] = 'kitchen-ns'
+      expect(runner_options).to include('namespace' => 'kitchen-ns')
+    end
+
+    it 'prefers the namespace recorded in state' do
+      driver_config[:namespace] = 'kitchen-ns'
+      opts = instance.verifier.send(:runner_options, instance.transport, {pod_id: 'mypod', namespace: 'from-state'}, 'centos-7', 'default')
+      expect(opts).to include('namespace' => 'from-state')
+    end
+
     it 'keeps the common kitchen-inspec options' do
       expect(runner_options).to include(:backend_cache, 'reporter' => ['cli'])
     end
@@ -115,6 +126,23 @@ RSpec.describe Kitchen::Driver::Kubernetes do
       expect(driver).to receive(:run_command).with(array_including('delete', 'pod', 'mypod'))
       expect { driver.create(state) }.to raise_error(Kitchen::ActionFailed, /Failed/)
       expect(state[:pod_id]).to be_nil
+    end
+
+    context 'with a namespace' do
+      let(:driver_config) { {pod_name: 'mypod', pod_ready_timeout: 600, namespace: 'kitchen-ns'} }
+
+      it 'uses it for every kubectl call and records it in state' do
+        statuses.push(pod_json('Running'))
+        expect(driver).to receive(:run_command).with(array_including('--namespace', 'kitchen-ns', 'create'), anything)
+        expect(Mixlib::ShellOut).to receive(:new).with(array_including('--namespace', 'kitchen-ns', 'get'))
+        driver.create(state)
+        expect(state[:namespace]).to eq 'kitchen-ns'
+      end
+
+      it 'deletes the pod from the namespace recorded in state' do
+        expect(driver).to receive(:run_command).with(array_including('--namespace', 'from-state', 'delete', 'pod', 'mypod'))
+        driver.destroy(pod_id: 'mypod', namespace: 'from-state')
+      end
     end
 
     context 'when the pod never becomes ready' do
