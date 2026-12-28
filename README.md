@@ -271,7 +271,8 @@ driver:
   inventory, whose `kubernetes_exec` endpoints (pod, namespace, context, container) are
   described by `lib/kitchen-kubernetes/schemas/endpoint.kubernetes_exec.v1.json`.
 * Nodes are containers: reboot, stop, start, snapshot and restore are not available,
-  and the driver does not isolate the network of a stand.
+  and the driver does not isolate the network of a stand yet (a NetworkPolicy per stand
+  is planned).
 * Every resource is recorded in the Kitchen state as soon as it exists; destroy (or a
   failed create) deletes them, or the whole namespace with `mode: per_instance`.
 

@@ -566,6 +566,9 @@ module Kitchen
       # each addressable as <node>.<service> inside the namespace. Every
       # resource is recorded in state as soon as it exists so that cleanup
       # finds it.
+      #
+      # TODO: network isolation of the stand (NetworkPolicy), see
+      # kubernetes_capabilities.yml.
       def create_stand(state, topology, namespace)
         stand_id = (state[:kubernetes_stand_id] ||= Array.new(8) { rand(36).to_s(36) }.join)
         service = "kitchen-#{stand_id}"

@@ -11,6 +11,9 @@ topology:
   multi_node: true
   mixed_platforms: true
 network:
+  # TODO: NetworkPolicy per stand (ingress only from the same stand), opt-in
+  # because it needs RBAC on networkpolicies and a CNI that enforces it; then
+  # declare isolation: probe. Open questions: default, egress, how to probe.
   isolation: false
 lifecycle:
   # Restarting a pod replaces the container and its filesystem; that is not a reboot.
