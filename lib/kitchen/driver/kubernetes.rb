@@ -46,6 +46,7 @@ module Kitchen
       default_config :image_pull_secrets, nil
       default_config :init_system, nil
       default_config :kubectl_command, 'kubectl'
+      default_config :pod_ready_timeout, 600
       default_config :pod_template, File.expand_path('../pod.yaml.erb', __FILE__)
       default_config :rsync_command, 'rsync'
       default_config :rsync_image, 'kitchenkubernetes/rsync:3.1.2-r5'
@@ -158,23 +159,7 @@ module Kitchen
         debug("Creating pod with YAML:\n#{pod_yaml}\n")
         run_command(kubectl_command('create', '--filename', '-'), input: pod_yaml)
         # Wait until the pod reaches Running status.
-        status = nil
-        start_time = Time.now
-        while status != 'Running'
-          if Time.now - start_time > 20
-            # More than 20 seconds, start giving user feedback. 20 second threshold
-            # was 100% pulled from my ass based on how long it takes to launch
-            # on my local minikube, may need changing for reality.
-            info("Waiting for pod #{pod_id} to be running, currently #{status}")
-          end
-          sleep(1)
-          # Can't use run_command here because error! is unwanted and logging is a bit much.
-          status_cmd = Mixlib::ShellOut.new(kubectl_command('get', 'pod', pod_id, '--output=json'))
-          status_cmd.run_command
-          unless status_cmd.error? || status_cmd.stdout.empty?
-            status = JSON.parse(status_cmd.stdout)['status']['phase']
-          end
-        end
+        wait_for_pod(pod_id)
         # Save the pod ID.
         state[:pod_id] = pod_id
       rescue Exception => ex
@@ -190,6 +175,57 @@ module Kitchen
         end
         raise ex
       end
+
+      private
+
+      # Phases from which a pod will never become Running.
+      TERMINAL_PHASES = %w{Failed Succeeded}.freeze
+
+      # Poll until the pod is Running. Raises if it terminates or does not
+      # come up within pod_ready_timeout seconds.
+      #
+      # @param pod_id [String]
+      # @return [void]
+      def wait_for_pod(pod_id)
+        start_time = Time.now
+        status = nil
+        loop do
+          sleep(1)
+          status = pod_status(pod_id) || status
+          return if status && status[:phase] == 'Running'
+          if status && TERMINAL_PHASES.include?(status[:phase])
+            raise ActionFailed, "Pod #{pod_id} terminated before becoming ready (#{describe_status(status)})"
+          end
+          elapsed = Time.now - start_time
+          if elapsed >= config[:pod_ready_timeout]
+            raise ActionFailed, "Pod #{pod_id} not running after #{config[:pod_ready_timeout]} seconds (#{describe_status(status)})"
+          end
+          # Give user feedback for slow starts (image pulls, scheduling, etc).
+          info("Waiting for pod #{pod_id} to be running, currently #{describe_status(status)}") if elapsed > 20
+        end
+      end
+
+      # Fetch the pod's phase and any container waiting reasons.
+      #
+      # @param pod_id [String]
+      # @return [Hash, nil] nil if the pod could not be fetched
+      def pod_status(pod_id)
+        # Can't use run_command here because error! is unwanted and logging is a bit much.
+        cmd = Mixlib::ShellOut.new(kubectl_command('get', 'pod', pod_id, '--output=json'))
+        cmd.run_command
+        return nil if cmd.error? || cmd.stdout.empty?
+        status = JSON.parse(cmd.stdout)['status'] || {}
+        containers = (status['initContainerStatuses'] || []) + (status['containerStatuses'] || [])
+        reasons = containers.map {|c| c.dig('state', 'waiting', 'reason') || c.dig('state', 'terminated', 'reason') }.compact.uniq
+        {phase: status['phase'], reasons: reasons}
+      end
+
+      def describe_status(status)
+        return 'unknown' unless status
+        ([status[:phase]] + status[:reasons]).compact.join(', ')
+      end
+
+      public
 
       # (see Base#destroy)
       def destroy(state)

@@ -48,6 +48,7 @@ driver:
 * `init_system` - Init system to activate in the default container. See #systemd. *(default: nil)*
 * `kubectl_command` - Path to the `kubectl` command to use. *(default: kubectl)*
 * `pod_name` - Name of the generated pod. *(default: auto-generate)*
+* `pod_ready_timeout` - Seconds to wait for the pod to reach `Running` before failing. *(default: 600)*
 * `pod_template` - Path to the Erb template to create the pod. See [below](#pod). *(default: internal)*
 * `rsync_command` - Path to the `rsync` command to use. *(default: rsync)*
 * `rsync_image` - Docker image to use for the rsync container in the pod. *(default: kitchenkubernetes/rsync)*

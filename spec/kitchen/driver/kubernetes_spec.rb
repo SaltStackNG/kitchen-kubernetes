@@ -76,6 +76,51 @@ RSpec.describe Kitchen::Driver::Kubernetes do
     end
   end
 
+  describe '#create' do
+    let(:state) { {} }
+    let(:driver_config) { {pod_name: 'mypod', pod_ready_timeout: 600} }
+    let(:statuses) { [] }
+
+    def pod_json(phase, waiting_reason = nil)
+      status = {phase: phase}
+      status[:containerStatuses] = [{name: 'default', state: {waiting: {reason: waiting_reason}}}] if waiting_reason
+      {status: status}.to_json
+    end
+
+    before do
+      instance
+      allow(driver).to receive(:sleep)
+      allow(driver).to receive(:run_command)
+      allow(Mixlib::ShellOut).to receive(:new) do
+        double('shellout', run_command: nil, error?: false, stdout: statuses.shift || statuses_fallback)
+      end
+    end
+    let(:statuses_fallback) { pod_json('Pending') }
+
+    it 'records the pod once it is Running' do
+      statuses.push(pod_json('Pending'), pod_json('Running'))
+      driver.create(state)
+      expect(state[:pod_id]).to eq 'mypod'
+    end
+
+    it 'fails fast and cleans up if the pod terminates' do
+      statuses.push(pod_json('Failed'))
+      expect(driver).to receive(:run_command).with(array_including('delete', 'pod', 'mypod'))
+      expect { driver.create(state) }.to raise_error(Kitchen::ActionFailed, /Failed/)
+      expect(state[:pod_id]).to be_nil
+    end
+
+    context 'when the pod never becomes ready' do
+      let(:driver_config) { {pod_name: 'mypod', pod_ready_timeout: 0} }
+      let(:statuses_fallback) { pod_json('Pending', 'ImagePullBackOff') }
+
+      it 'times out, reports the reason and cleans up' do
+        expect(driver).to receive(:run_command).with(array_including('delete', 'pod', 'mypod'))
+        expect { driver.create(state) }.to raise_error(Kitchen::ActionFailed, /ImagePullBackOff/)
+      end
+    end
+  end
+
   describe '#default_image' do
     it 'maps platform name to image:tag' do
       expect(instance.driver.default_image).to eq 'centos:7'
