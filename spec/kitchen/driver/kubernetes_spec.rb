@@ -84,6 +84,20 @@ RSpec.describe Kitchen::Driver::Kubernetes do
       end
     end
 
+    context 'with an explicit Kubernetes transport rebuilt per node' do
+      let(:driver_config) { {kubectl_command: '/opt/bin/kubectl', rsync_command: '/opt/bin/rsync'} }
+      let(:transport) { Kitchen::Transport::Kubernetes.new(common_config.dup) }
+
+      # kitchen-multinode-core builds one transport per node from the
+      # provided configuration of the instance transport.
+      it 'passes the inherited settings on to per-node transports' do
+        provided = instance.transport.instance_variable_get(:@provided_config)
+        per_node = Kitchen::Plugin.load(Kitchen::Transport, 'kubernetes', provided.dup)
+        expect(per_node[:kubectl_command]).to eq '/opt/bin/kubectl'
+        expect(per_node[:rsync_command]).to eq '/opt/bin/rsync'
+      end
+    end
+
     context 'with another explicitly chosen transport' do
       let(:transport) { Kitchen::Transport::Exec.new(common_config) }
 

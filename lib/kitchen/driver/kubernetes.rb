@@ -182,8 +182,13 @@ module Kitchen
       def configure_transport(instance)
         transport = instance.transport
         if transport.is_a?(Kitchen::Transport::Kubernetes)
-          inherited = Kitchen::Transport::Kubernetes::SHARED_SETTINGS.reject { |key| transport.send(:provided_config).key?(key) }
-          transport.send(:config).update(inherited.to_h { |key| [key, config[key]] })
+          provided = transport.send(:provided_config)
+          inherited = Kitchen::Transport::Kubernetes::SHARED_SETTINGS.reject { |key| provided.key?(key) }
+                                                                     .to_h { |key| [key, config[key]] }
+          transport.send(:config).update(inherited)
+          # kitchen-multinode-core rebuilds a transport per node from the
+          # provided configuration, so the inherited settings go there too.
+          provided.update(inherited)
         elsif defined?(Kitchen::Transport::Ssh) && transport.is_a?(Kitchen::Transport::Ssh) && config[:replace_ssh_transport]
           debug('Replacing the ssh transport with kubernetes (set replace_ssh_transport: false to keep ssh)')
           instance.transport = Kitchen::Transport::Kubernetes.new(config)

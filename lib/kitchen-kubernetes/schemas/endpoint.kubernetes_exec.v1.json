@@ -1,0 +1,38 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "urn:kitchen-kubernetes:schema:endpoint:kubernetes_exec:v1",
+  "title": "Kubernetes exec endpoint, version 1",
+  "description": "A container reached with kubectl exec. Credentials stay in the kubeconfig of the Kitchen runner.",
+  "type": "object",
+  "additionalProperties": false,
+  "required": ["endpoint_schema", "pod"],
+  "properties": {
+    "endpoint_schema": { "const": 1 },
+    "pod": {
+      "description": "Pod name (RFC 1123 subdomain).",
+      "type": "string",
+      "maxLength": 253,
+      "pattern": "^[a-z0-9]([-a-z0-9]*[a-z0-9])?(\\.[a-z0-9]([-a-z0-9]*[a-z0-9])?)*$"
+    },
+    "namespace": {
+      "description": "Namespace of the pod; omitted means the default of the kubeconfig context.",
+      "$ref": "#/$defs/label"
+    },
+    "context": {
+      "description": "kubeconfig context; omitted means the transport configuration or current-context.",
+      "type": "string",
+      "minLength": 1
+    },
+    "container": {
+      "description": "Container to exec into.",
+      "$ref": "#/$defs/label"
+    }
+  },
+  "$defs": {
+    "label": {
+      "type": "string",
+      "maxLength": 63,
+      "pattern": "^[a-z0-9]([-a-z0-9]*[a-z0-9])?$"
+    }
+  }
+}

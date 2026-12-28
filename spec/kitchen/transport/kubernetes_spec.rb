@@ -207,3 +207,66 @@ RSpec.describe Kitchen::Transport::Kubernetes do
     end
   end
 end
+
+require 'kitchen/multinode/contract_testing/rspec'
+
+RSpec.describe Kitchen::Transport::Kubernetes, 'multi-node contract' do
+  let(:sample_endpoints) { {kubernetes_exec: {endpoint_schema: 1, pod: 'node-a-abc', namespace: 'ns'}} }
+
+  it_behaves_like 'a kitchen-multinode plugin'
+
+  describe '#validate_endpoint' do
+    subject(:transport) { described_class.new }
+
+    def problems(endpoint)
+      transport.validate_endpoint('kubernetes_exec', {'endpoint_schema' => 1}.merge(endpoint))
+    end
+
+    it 'accepts a pod with optional namespace, context and container' do
+      expect(problems('pod' => 'node-a-x1', 'namespace' => 'ns', 'context' => 'kind-x', 'container' => 'default')).to eq []
+      expect(problems('pod' => 'node-a-x1')).to eq []
+    end
+
+    it 'requires a pod' do
+      expect(problems({})).to include(match(/pod/))
+    end
+
+    it 'rejects names Kubernetes would refuse' do
+      expect(problems('pod' => 'Node_A')).not_to be_empty
+      expect(problems('pod' => 'node-a', 'namespace' => 'NS')).not_to be_empty
+    end
+
+    it 'rejects unknown keys' do
+      expect(problems('pod' => 'node-a', 'host' => 'x')).not_to be_empty
+    end
+  end
+
+  describe '#connection_for' do
+    let(:transport) { described_class.new(kubectl_command: '/opt/bin/kubectl', context: 'config-ctx', namespace: 'config-ns') }
+
+    def kubectl_args(conn)
+      cmd = nil
+      allow(conn).to receive(:run_command) { |c| cmd = c }
+      conn.execute('true')
+      cmd
+    end
+
+    it 'targets the pod, namespace and context of the endpoint' do
+      endpoint = {'endpoint_schema' => 1, 'pod' => 'node-a-x1', 'namespace' => 'stand-ns', 'context' => 'stand-ctx'}
+      conn = transport.connection_for('node-a', 'kubernetes_exec', endpoint, {})
+      expect(kubectl_args(conn)).to start_with('/opt/bin/kubectl', '--context', 'stand-ctx', '--namespace', 'stand-ns')
+      expect(kubectl_args(conn)).to include('node-a-x1')
+    end
+
+    it 'execs into the container of the endpoint' do
+      conn = transport.connection_for('node-a', 'kubernetes_exec', {'endpoint_schema' => 1, 'pod' => 'node-a-x1', 'container' => 'main'}, {})
+      expect(kubectl_args(conn)).to include('--container=main')
+      expect(conn.login_command.arguments).to include('--container=main')
+    end
+
+    it 'falls back to the transport context and namespace' do
+      conn = transport.connection_for('node-a', 'kubernetes_exec', {'endpoint_schema' => 1, 'pod' => 'node-a-x1'}, {})
+      expect(kubectl_args(conn)).to start_with('/opt/bin/kubectl', '--context', 'config-ctx', '--namespace', 'config-ns')
+    end
+  end
+end

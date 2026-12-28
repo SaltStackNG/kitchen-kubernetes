@@ -1,0 +1,6 @@
+# kitchen-multinode-core capabilities of the Kubernetes transport.
+schema_version: 1
+plugin_type: transport
+accepts:
+  kubernetes_exec: [1]
+operations: [execute, upload, download]

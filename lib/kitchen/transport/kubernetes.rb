@@ -22,6 +22,9 @@ require 'kitchen/login_command'
 require 'kitchen/shell_out'
 require 'kitchen/transport/base'
 
+require 'kitchen/multinode'
+
+require 'kitchen-kubernetes/endpoint'
 require 'kitchen-kubernetes/helper'
 
 
@@ -34,6 +37,12 @@ module Kitchen
     # @since 1.0.0
     # @see Kitchen::Driver::Kubernetes
     class Kubernetes < Kitchen::Transport::Base
+      include Kitchen::Multinode::Mixins::Transport
+
+      kitchen_transport_api_version 1
+      multinode_api_version 1
+      multinode_capabilities_path File.expand_path('kubernetes_capabilities.yml', __dir__)
+
       # Settings shared with the driver. Unset ones are filled from the driver
       # configuration (see Driver::Kubernetes#finalize_config!), so usually
       # only the driver needs to be configured.
@@ -48,13 +57,39 @@ module Kitchen
 
       # (see Base#connection)
       def connection(state, &block)
+        # The driver records the namespace it used; fall back to config.
+        open_connection(pod_id: state[:pod_id], namespace: state[:namespace] || config[:namespace], &block)
+      end
+
+      # (see Kitchen::Multinode::Mixins::Transport#validate_endpoint)
+      def validate_endpoint(_type, endpoint)
+        KitchenKubernetes::Endpoint.errors(endpoint)
+      end
+
+      # Connection to one node of a multi-node stand, from its inventory
+      # endpoint. Unset endpoint fields fall back to the transport settings.
+      #
+      # (see Kitchen::Multinode::Mixins::Transport#connection_for)
+      def connection_for(_node, _type, endpoint, _state, &block)
+        open_connection(
+          pod_id: endpoint.fetch('pod'),
+          namespace: endpoint['namespace'] || config[:namespace],
+          context: endpoint['context'] || config[:context],
+          container: endpoint['container'],
+          &block
+        )
+      end
+
+      private
+
+      def open_connection(pod_id:, namespace:, context: config[:context], container: nil, &block)
         # No persistent anything so no need to reuse connections.
         Connection.new(
-          pod_id: state[:pod_id],
+          pod_id: pod_id,
+          container: container,
           kubectl_command: config[:kubectl_command],
-          context: config[:context],
-          # The driver records the namespace it used; fall back to config.
-          namespace: state[:namespace] || config[:namespace],
+          context: context,
+          namespace: namespace,
           rsync_command: config[:rsync_command],
           rsync_rsh: config[:rsync_rsh],
           log_level: config[:log_level],
@@ -63,6 +98,8 @@ module Kitchen
           block.call(conn) if block
         end
       end
+
+      public
 
       # Volume shared between the default and rsync containers.
       SHARED_DIR = '/tmp/kitchen'.freeze
@@ -76,7 +113,7 @@ module Kitchen
           return if command.nil?
           # Run via kubectl exec. Commands from provisioners/verifiers are shell
           # snippets (pipes, &&, redirects, env vars), so hand them to a shell.
-          run_command(kubectl_command('exec', '--tty', '--container=default', options[:pod_id], '--', '/bin/sh', '-c', command))
+          run_command(kubectl_command('exec', '--tty', "--container=#{container}", options[:pod_id], '--', '/bin/sh', '-c', command))
         end
 
         # (see Base::Connection#upload)
@@ -127,6 +164,13 @@ module Kitchen
             (options[:log_level] == :debug ? %w{--verbose --verbose --verbose} : [])
         end
 
+        # Container that runs commands (the rsync sidecar only moves files).
+        #
+        # @return [String]
+        def container
+          options[:container] || KitchenKubernetes::Endpoint::DEFAULT_CONTAINER
+        end
+
         # Remote shell command for rsync. Rsync invokes it as
         # `<rsh> <pod_id> <rsync server command...>`, so we wrap kubectl exec in
         # a tiny Ruby shim to splice the pod name in at the right spot.
@@ -149,7 +193,7 @@ module Kitchen
           # Dash's `type` is super weird so use `which` first in case of dash but
           # fall back to `type` for basically just CentOS.
           login_cmd = "IFS=$'\n'; for f in `which bash zsh sh 2>/dev/null || type -P bash zsh sh`; do exec \"$f\" -l; done"
-          cmd = kubectl_command('exec', '--stdin', '--tty', '--container=default', options[:pod_id], '--', '/bin/sh', '-c', login_cmd)
+          cmd = kubectl_command('exec', '--stdin', '--tty', "--container=#{container}", options[:pod_id], '--', '/bin/sh', '-c', login_cmd)
           LoginCommand.new(cmd[0], cmd.drop(1))
         end
       end
