@@ -110,6 +110,10 @@ module Kitchen
           # Force the use of the Kubernetes transport since it isn't much use
           # without that.
           instance.transport = Kitchen::Transport::Kubernetes.new(config)
+          # Test containers run as root and usually have no sudo installed.
+          [instance.provisioner, instance.verifier].each do |plugin|
+            plugin.send(:config).update(sudo: false) if plugin.send(:config).key?(:sudo)
+          end
           # Leave room for the possibility of other provisioners in the future,
           # but force some options we need.
           # Chef and Busser plugins are optional (Test Kitchen 3+ ships them

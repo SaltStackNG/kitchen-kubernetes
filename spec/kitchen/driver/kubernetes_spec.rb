@@ -52,6 +52,12 @@ RSpec.describe Kitchen::Driver::Kubernetes do
       instance
       expect(instance.transport).to be_a(Kitchen::Transport::Kubernetes)
     end
+
+    it 'disables sudo for any provisioner and verifier (containers run as root)' do
+      instance
+      expect(provisioner[:sudo]).to be false
+      expect(verifier[:sudo]).to be false
+    end
   end
 
   describe 'InSpec integration' do
