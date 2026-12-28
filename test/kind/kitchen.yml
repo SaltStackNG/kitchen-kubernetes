@@ -48,3 +48,36 @@ suites:
       echo "verify ok (upload)"
   includes:
   - debian-12
+- name: multinode
+  driver:
+    namespace: null
+    namespace_per_instance: true
+    topology:
+      controller: control
+      nodes:
+        control: {}
+        node-a: {cpus: 1, memory: 256Mi}
+        node-b: {platform: ubuntu-24.04}
+  # Standard plugins reach the controller; it must resolve the other nodes.
+  verifier:
+    command: >-
+      test "$(cat /etc/hostname)" = control &&
+      stand=$(getent hosts control | awk '{print $2}' | cut -d. -f2) &&
+      getent hosts "node-a.$stand" && getent hosts "node-b.$stand" &&
+      echo "verify ok (multinode)"
+  includes:
+  - debian-12
+# Same stand in the shared namespace: destroy must remove exactly its resources.
+- name: multinode-shared
+  driver:
+    topology:
+      controller: control
+      nodes:
+        control: {}
+        node-a: {}
+  verifier:
+    command: >-
+      stand=$(getent hosts control | awk '{print $2}' | cut -d. -f2) &&
+      getent hosts "node-a.$stand" && echo "verify ok (multinode-shared)"
+  includes:
+  - debian-12
