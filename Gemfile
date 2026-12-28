@@ -19,3 +19,7 @@ source 'https://rubygems.org'
 gemspec path: File.expand_path('..', __FILE__)
 
 git_source(:github) {|repo_name| "https://github.com/#{repo_name}" }
+
+git "git@github.com:SaltStackNG/kitchen-multinode-core.git", branch: "main" do
+  gem "kitchen-multinode-core"
+end
