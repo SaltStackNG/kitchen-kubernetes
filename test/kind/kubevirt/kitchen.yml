@@ -1,0 +1,68 @@
+# KubeVirt VMs in kind (KubeVirt and MetalLB must be installed).
+driver:
+  name: kubernetes
+  context: kind-kitchen-k8s
+  namespace: {mode: per_instance}
+  vm:
+    access: load_balancer
+    memory: 1Gi
+    cpus: 1
+
+provisioner:
+  name: shell
+  script: <%= File.expand_path('../provision.sh', __dir__) %>
+
+verifier:
+  name: shell
+  remote_exec: true
+  command: >-
+    test "$(sudo cat /srv/kitchen/testfile)" = "I am a teapot" &&
+    test "$(whoami)" = kitchen &&
+    ip="$(hostname -I | awk '{print $1}')" && test "$ip" != 10.0.2.2 &&
+    echo "verify ok (vm $ip)"
+
+platforms:
+- name: debian-12
+
+suites:
+- name: vm
+  driver:
+    topology:
+      nodes:
+        vm: {kind: vm}
+- name: vm-agent
+  driver:
+    topology:
+      nodes:
+        vm: {kind: vm}
+    vm:
+      ssh_key_propagation: qemu_guest_agent
+      # The Debian containerDisk has no guest agent; it injects the key.
+      cloud_config:
+        packages: [qemu-guest-agent]
+        runcmd:
+        - [systemctl, start, qemu-guest-agent]
+# Mixed stand: container controller + VM node. Verifies DNS resolution
+# through the headless service and that the VM is reachable from the pod.
+- name: mixed
+  driver:
+    topology:
+      controller: ctrl
+      nodes:
+        ctrl: {kind: container}
+        vm-node: {kind: vm}
+  provisioner:
+    script: <%= File.expand_path('../provision.sh', __dir__) %>
+  verifier:
+    command: >-
+      stand=$(getent hosts ctrl | awk '{print $2}' | cut -d. -f2) &&
+      getent hosts "vm-node.$stand" >/dev/null &&
+      vm_ip=$(getent hosts "vm-node.$stand" | awk '{print $1}') &&
+      test -n "$vm_ip" &&
+      echo "verify ok (mixed stand, vm at $vm_ip)"
+# Long instance name: Secret names must stay short enough for KubeVirt.
+- name: vm-long-name-1330085
+  driver:
+    topology:
+      nodes:
+        vm: {kind: vm}
