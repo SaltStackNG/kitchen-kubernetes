@@ -154,15 +154,24 @@ module Kitchen
       # Longest node name that still fits a pod name with the stand suffix.
       MAX_NODE_NAME = 63 - 1 - 8
 
+      # VM nodes are reached over SSH, not kubectl exec.  Tell multinode-core
+      # so the preflight endpoint check passes for mixed stands.
+      def multinode_node_transports(topology)
+        transports = super
+        topology.nodes.each do |node|
+          if node_kind(node) == 'vm'
+            transports[node.name] = ['ssh', transport_capabilities(transport_class('ssh'))]
+          end
+        end
+        transports
+      end
+
       # (see Kitchen::Multinode::Mixins::Driver#validate_topology)
       def validate_topology(topology)
         topology.nodes.flat_map do |node|
           problems = []
           if topology.multi_node? && node.name.length > MAX_NODE_NAME
             problems << "node #{node.name}: name must have at most #{MAX_NODE_NAME} characters"
-          end
-          if topology.multi_node? && node_kind(node) == 'vm'
-            problems << "node #{node.name}: VM nodes in multi-node stands are not supported yet"
           end
           unless node.options.nil? || node.options.empty?
             problems << "node #{node.name}: options are not supported by the kubernetes driver"
@@ -449,6 +458,12 @@ module Kitchen
         else
           checks = [%w{create pods}, %w{get pods}, %w{delete pods}, %w{create pods/exec}]
           checks += [%w{create services}, %w{delete services}] if topology.multi_node?
+          if topology.nodes.any? { |node| node_kind(node) == 'vm' }
+            checks += [%w{create secrets}, %w{delete secrets},
+                       ['create', KitchenKubernetes::Kubevirt::VMI_RESOURCE],
+                       ['get', KitchenKubernetes::Kubevirt::VMI_RESOURCE],
+                       ['delete', KitchenKubernetes::Kubevirt::VMI_RESOURCE]]
+          end
           checks
         end
       end
@@ -623,24 +638,51 @@ module Kitchen
         stand_id = (state[:kubernetes_stand_id] ||= Array.new(8) { rand(36).to_s(36) }.join)
         service = "kitchen-#{stand_id}"
         resources = (state[:kubernetes_resources] ||= [])
+        vm = vm_settings if topology.nodes.any? { |node| node_kind(node) == 'vm' }
         create_resource(state, namespace, "service/#{service}", stand_service_manifest(service, stand_id).to_json)
-        pods = topology.nodes.to_h do |node|
-          pod_id = "#{node.name}-#{stand_id}"
-          image = node.platform == instance.platform.name ? config[:image] : image_for(node.platform)
-          manifest = render_pod(pod_id, image: image, node: node, stand_id: stand_id, service: service,
-                                        resources: node_resources(node),
-                                        labels: resource_labels(stand_id: stand_id, node: node.name))
-          debug("Creating pod with YAML:\n#{manifest}\n")
-          create_resource(state, namespace, "pod/#{pod_id}", manifest)
-          [node, pod_id]
+        members = topology.nodes.to_h do |node|
+          member_id = "#{node.name}-#{stand_id}"
+          labels = resource_labels(stand_id: stand_id, node: node.name)
+          if node_kind(node) == 'vm'
+            create_vm_stand_node(state, member_id, node, namespace, vm, labels,
+                                 hostname: node.name, subdomain: service)
+          else
+            image = node.platform == instance.platform.name ? config[:image] : image_for(node.platform)
+            manifest = render_pod(member_id, image: image, node: node, stand_id: stand_id, service: service,
+                                             resources: node_resources(node), labels: labels)
+            debug("Creating pod with YAML:\n#{manifest}\n")
+            create_resource(state, namespace, "pod/#{member_id}", manifest)
+          end
+          [node, member_id]
         end
-        # The pods start in parallel; wait for all of them.
-        pods.each_value { |pod_id| wait_for_pod(pod_id, namespace) }
+        # Container pods start in parallel; wait for all of them.
+        members.each { |node, id| wait_for_pod(id, namespace) if node_kind(node) == 'container' }
+        # Wait for VM addresses and SSH readiness.
+        vm_addresses = {}
+        members.each do |node, id|
+          next unless node_kind(node) == 'vm'
+          ip, ssh_host = wait_for_vm_address(id, namespace, vm)
+          wait_for_guest({hostname: ssh_host, username: vm['username'], ssh_key: state[:ssh_key]}, vm)
+          vm_addresses[node.name] = [ip, ssh_host]
+          info("VM #{id} ready at #{ssh_host}")
+        end
         controller = topology.controller || topology.nodes.first
-        state[:pod_id] = pods.fetch(controller)
+        if node_kind(controller) == 'container'
+          state[:pod_id] = members.fetch(controller)
+        else
+          state[:hostname] = vm_addresses.dig(controller.name, 1)
+          state[:username] = vm['username']
+        end
         state[:namespace] = namespace if namespace
-        nodes = pods.to_h do |node, pod_id|
-          [node.name, inventory_node(node, pod_id, namespace).merge('internal_address' => "#{node.name}.#{service}")]
+        nodes = members.to_h do |node, member_id|
+          inv =
+            if node_kind(node) == 'vm'
+              ip, ssh_host = vm_addresses.fetch(node.name)
+              vm_inventory_node(node, ip, ssh_host, vm, state[:ssh_key])
+            else
+              inventory_node(node, member_id, namespace)
+            end
+          [node.name, inv.merge('internal_address' => "#{node.name}.#{service}")]
         end
         Kitchen::Multinode::Inventory.build(instance: instance.name, nodes: nodes).store(state)
       end

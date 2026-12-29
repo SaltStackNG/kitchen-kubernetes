@@ -427,6 +427,139 @@ RSpec.describe Kitchen::Driver::Kubernetes do
       end
     end
 
+    context 'with a mixed multi-node topology (container + VM)' do
+      let(:topology) do
+        {
+          controller: 'lb-1',
+          nodes: {
+            'lb-1' => {kind: 'container'},
+            'master-1' => {kind: 'vm', cpus: 2, memory: '4Gi'},
+            'worker-1' => {kind: 'vm'},
+          },
+        }
+      end
+      let(:driver_config) do
+        {pod_name: 'mypod', pod_ready_timeout: 0, namespace: 'ns', context: 'ctx',
+         topology: topology, vm: {access: 'pod_ip'}}
+      end
+      let(:state) { {} }
+      let(:calls) { [] }
+      let(:created) { [] }
+      let(:connection) { double('ssh connection', wait_until_ready: nil, execute: nil) }
+      let(:manifests) { created }
+      let(:service) { created.find { |m| m['kind'] == 'Service' && m['spec']&.key?('clusterIP') } }
+      let(:pods) { created.select { |m| m['kind'] == 'Pod' }.to_h { |m| [m['metadata']['labels']['kitchen-kubernetes/node'], m] } }
+      let(:vmis) { created.select { |m| m['kind'] == 'VirtualMachineInstance' }.to_h { |m| [m['metadata']['labels']['kitchen-kubernetes/node'], m] } }
+      let(:secrets) { created.select { |m| m['kind'] == 'Secret' } }
+
+      before do
+        instance
+        allow(driver).to receive(:sleep)
+        allow(driver).to receive(:run_command) do |*args|
+          cmd = args[0]
+          input = (args[1] || {})[:input]
+          if cmd.include?('delete')
+            calls << [cmd, nil]
+            ''
+          else
+            manifest = input.is_a?(String) ? (JSON.parse(input) rescue YAML.safe_load(input)) : nil
+            created << manifest if manifest
+            calls << [cmd, input]
+            JSON.generate((manifest || {}).merge('metadata' => (manifest || {}).fetch('metadata', {}).merge('uid' => 'uid-1')))
+          end
+        end
+        allow(Mixlib::ShellOut).to receive(:new) do |cmd|
+          stdout =
+            if cmd.include?(KitchenKubernetes::Kubevirt::VMI_RESOURCE)
+              {status: {phase: 'Running', interfaces: [{ipAddress: '10.244.0.5'}], conditions: []}}
+            else
+              {status: {phase: 'Running'}}
+            end
+          double('shellout', run_command: nil, error?: false, stdout: JSON.generate(stdout), stderr: '')
+        end
+        allow(instance.transport).to receive(:connection).and_yield(connection)
+      end
+
+      it 'creates a headless service, pods for containers and VMIs for VMs' do
+        driver.create(state)
+        expect(service['spec']).to include('clusterIP' => 'None')
+        expect(pods.keys).to eq ['lb-1']
+        expect(vmis.keys).to contain_exactly('master-1', 'worker-1')
+      end
+
+      it 'gives VMIs hostname and subdomain for DNS resolution through the headless service' do
+        driver.create(state)
+        stand = state[:kubernetes_stand_id]
+        vmis.each do |node_name, vmi|
+          expect(vmi['spec']).to include('hostname' => node_name, 'subdomain' => "kitchen-#{stand}")
+          expect(vmi['metadata']['labels']).to include('kitchen-kubernetes/stand' => stand)
+        end
+      end
+
+      it 'creates Secrets for each VM with stand labels' do
+        driver.create(state)
+        stand = state[:kubernetes_stand_id]
+        vm_names = vmis.values.map { |v| v['metadata']['name'] }
+        vm_names.each do |name|
+          ssh_secret = secrets.find { |s| s['metadata']['name'] == "#{name}-ssh" }
+          cloudinit_secret = secrets.find { |s| s['metadata']['name'] == "#{name}-cloudinit" }
+          expect(ssh_secret).not_to be_nil
+          expect(cloudinit_secret).not_to be_nil
+          expect(ssh_secret['metadata']['labels']).to include('kitchen-kubernetes/stand' => stand)
+        end
+      end
+
+      it 'uses VM cpus and memory from the topology node, falling back to vm defaults' do
+        driver.create(state)
+        master = vmis['master-1']
+        worker = vmis['worker-1']
+        expect(master['spec']['domain']).to include('cpu' => {'cores' => 2}, 'memory' => {'guest' => '4Gi'})
+        # worker-1 has no size, so uses vm defaults
+        expect(worker['spec']['domain']).to include('cpu' => {'cores' => 2}, 'memory' => {'guest' => '4Gi'})
+      end
+
+      it 'points the single-node state keys at the container controller' do
+        driver.create(state)
+        stand = state[:kubernetes_stand_id]
+        expect(state[:pod_id]).to eq "lb-1-#{stand}"
+        expect(state[:namespace]).to eq 'ns'
+        expect(state).not_to have_key(:hostname)
+      end
+
+      it 'publishes container nodes with kubernetes_exec and VM nodes with ssh endpoints' do
+        driver.create(state)
+        inventory = Kitchen::Multinode::Inventory.from_state(state)
+        stand = state[:kubernetes_stand_id]
+        expect(inventory.node_names).to contain_exactly('lb-1', 'master-1', 'worker-1')
+        # Container node
+        lb = inventory.node('lb-1')
+        expect(lb.kind).to eq 'container'
+        expect(lb.endpoint('kubernetes_exec')).to include('pod' => "lb-1-#{stand}")
+        expect(lb.internal_address).to eq "lb-1.kitchen-#{stand}"
+        # VM node
+        master = inventory.node('master-1')
+        expect(master.kind).to eq 'vm'
+        expect(master.endpoint('ssh')).to include('host' => '10.244.0.5', 'user' => 'kitchen')
+        expect(master.internal_address).to eq "master-1.kitchen-#{stand}"
+      end
+
+      it 'cleans up everything on failure' do
+        allow(Mixlib::ShellOut).to receive(:new) do |cmd|
+          if cmd.include?(KitchenKubernetes::Kubevirt::VMI_RESOURCE)
+            double('shellout', run_command: nil, error?: false,
+                   stdout: JSON.generate(status: {phase: 'Failed', conditions: [{type: 'Ready', message: 'no kvm'}]}), stderr: '')
+          else
+            double('shellout', run_command: nil, error?: false,
+                   stdout: JSON.generate(status: {phase: 'Running'}), stderr: '')
+          end
+        end
+        expect { driver.create(state) }.to raise_error(Kitchen::ActionFailed)
+        delete_cmd = calls.map(&:first).find { |cmd| cmd.include?('delete') }
+        expect(delete_cmd).to include('--ignore-not-found')
+        expect(state).not_to include(:pod_id, :kubernetes_resources)
+      end
+    end
+
     describe '#validate_topology' do
       def problems(nodes)
         instance
@@ -441,9 +574,9 @@ RSpec.describe Kitchen::Driver::Kubernetes do
         expect(problems('a' * 60 => {}, 'b' => {})).to include(match(/at most 54/))
       end
 
-      it 'rejects VM nodes in multi-node stands for now' do
-      expect(problems('a' => {kind: 'vm'}, 'b' => {})).to include(match(/VM nodes in multi-node stands/))
-    end
+      it 'accepts VM nodes in multi-node stands' do
+        expect(problems('a' => {kind: 'vm'}, 'b' => {})).to eq []
+      end
 
     it 'rejects backend options it does not understand' do
         expect(problems('a' => {options: {gpu: true}}, 'b' => {})).to include(match(/options/))

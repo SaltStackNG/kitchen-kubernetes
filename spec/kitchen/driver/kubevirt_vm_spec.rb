@@ -292,6 +292,33 @@ RSpec.describe Kitchen::Driver::Kubernetes, 'KubeVirt VM nodes' do
     expect(created).to be_empty
   end
 
+  context 'with a VM stand node' do
+    let(:driver_config) do
+      {pod_name: 'mypod', pod_ready_timeout: 0, namespace: 'ns', vm: vm,
+       topology: {controller: 'lb', nodes: {'lb' => {}, 'vm-node' => {kind: 'vm', cpus: 1, memory: '1Gi'}}}}
+    end
+
+    it 'gives the VMI hostname and subdomain for headless-service DNS' do
+      driver.create(state)
+      expect(vmi['spec']).to include('hostname' => 'vm-node')
+      expect(vmi['spec']['subdomain']).to start_with('kitchen-')
+    end
+
+    it 'labels the VMI with the stand ID so the headless service selects it' do
+      driver.create(state)
+      stand = state[:kubernetes_stand_id]
+      expect(vmi['metadata']['labels']).to include('kitchen-kubernetes/stand' => stand, 'kitchen-kubernetes/node' => 'vm-node')
+    end
+
+    it 'labels the VM Secrets with the stand ID' do
+      driver.create(state)
+      stand = state[:kubernetes_stand_id]
+      secrets.each_value do |secret|
+        expect(secret['metadata']['labels']).to include('kitchen-kubernetes/stand' => stand)
+      end
+    end
+  end
+
   describe '#destroy' do
     it 'deletes the VM, its Service and the key' do
       driver.create(state)

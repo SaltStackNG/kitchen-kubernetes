@@ -99,9 +99,9 @@ module KitchenKubernetes
       key_secret = vm_secret_name(name, 'ssh')
       cloudinit_secret = vm_secret_name(name, 'cloudinit')
       create_resource(state, namespace, "secrets/#{key_secret}",
-                      JSON.generate(vm_secret_manifest(key_secret, 'key' => File.read("#{key}.pub").strip)))
+                      JSON.generate(vm_secret_manifest(key_secret, {'key' => File.read("#{key}.pub").strip})))
       create_resource(state, namespace, "secrets/#{cloudinit_secret}",
-                      JSON.generate(vm_secret_manifest(cloudinit_secret, 'userdata' => vm_user_data(settings))))
+                      JSON.generate(vm_secret_manifest(cloudinit_secret, {'userdata' => vm_user_data(settings)})))
       vmi = JSON.parse(create_resource(state, namespace, "#{VMI_RESOURCE}/#{name}",
                                        JSON.generate(vmi_manifest(name, node, settings)),
                                        output: true))
@@ -133,7 +133,27 @@ module KitchenKubernetes
       }
     end
 
-    def vmi_manifest(name, node, settings)
+    # Create the Secrets and VMI for one VM node in a multi-node stand.
+    # The VMI gets hostname/subdomain for DNS through the stand's headless
+    # service and stand labels so the service selector includes it.
+    def create_vm_stand_node(state, name, node, namespace, settings, labels, hostname:, subdomain:)
+      key = state[:ssh_key]
+      key_secret = vm_secret_name(name, 'ssh')
+      cloudinit_secret = vm_secret_name(name, 'cloudinit')
+      create_resource(state, namespace, "secrets/#{key_secret}",
+                      JSON.generate(vm_secret_manifest(key_secret, {'key' => File.read("#{key}.pub").strip}, labels: labels)))
+      create_resource(state, namespace, "secrets/#{cloudinit_secret}",
+                      JSON.generate(vm_secret_manifest(cloudinit_secret, {'userdata' => vm_user_data(settings)}, labels: labels)))
+      manifest = vmi_manifest(name, node, settings, labels: labels, hostname: hostname, subdomain: subdomain)
+      vmi = JSON.parse(create_resource(state, namespace, "#{VMI_RESOURCE}/#{name}",
+                                       JSON.generate(manifest), output: true))
+      if load_balancer?(settings)
+        create_resource(state, namespace, "services/#{name}",
+                        JSON.generate(vm_service_manifest(name, vmi.dig('metadata', 'uid'), settings)))
+      end
+    end
+
+    def vmi_manifest(name, node, settings, labels: nil, hostname: nil, subdomain: nil)
       spec = {
         'terminationGracePeriodSeconds' => 0,
         'domain' => {
@@ -157,6 +177,8 @@ module KitchenKubernetes
           },
         }],
       }
+      spec['hostname'] = hostname if hostname
+      spec['subdomain'] = subdomain if subdomain
       servers = Array(settings['dns_servers'])
       unless servers.empty?
         spec['dnsPolicy'] = 'None'
@@ -167,7 +189,7 @@ module KitchenKubernetes
         'kind' => 'VirtualMachineInstance',
         'metadata' => {
           'name' => name,
-          'labels' => resource_labels.merge(VM_LABEL => name),
+          'labels' => (labels || resource_labels).merge(VM_LABEL => name),
           'annotations' => resource_annotations(system_annotations),
         },
         'spec' => spec,
@@ -194,11 +216,11 @@ module KitchenKubernetes
       "#{name[0, room].sub(/-+\z/, '')}-#{digest}-#{purpose}"
     end
 
-    def vm_secret_manifest(name, data)
+    def vm_secret_manifest(name, data, labels: nil)
       {
         'apiVersion' => 'v1',
         'kind' => 'Secret',
-        'metadata' => {'name' => name, 'labels' => resource_labels, 'annotations' => resource_annotations},
+        'metadata' => {'name' => name, 'labels' => labels || resource_labels, 'annotations' => resource_annotations},
         'type' => 'Opaque',
         'stringData' => data,
       }

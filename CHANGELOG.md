@@ -7,8 +7,11 @@
 * KubeVirt VMs: topology nodes of kind `vm` run as `VirtualMachineInstance`s booted from
   a containerDisk (`images` entries take `containerDisk`), reached over SSH through the
   pod IP or a load balancer Service; settings in the `vm` block. Based on the
-  kitchen-kubevirt driver by sidb999. For now a VM can only be the single node of an
-  instance.
+  kitchen-kubevirt driver by sidb999.
+* Mixed multi-node stands: VM and container nodes in the same topology. VMIs get
+  `hostname`/`subdomain` for DNS resolution through the stand's headless service,
+  container nodes use `kubernetes_exec`, VM nodes use SSH. Permission preflight
+  checks VMI and Secret RBAC when the topology has VM nodes.
 * The VM public key and cloud-init user data are passed through Secrets
   (`vm.ssh_key_propagation`: `no_cloud` or `qemu_guest_agent`), without KubeVirt's
   2048 byte limit on inline user data.

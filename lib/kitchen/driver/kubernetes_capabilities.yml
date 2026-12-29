@@ -6,7 +6,7 @@ compute:
   # container: a pod; vm: a KubeVirt VirtualMachineInstance.
   kinds: [container, vm]
   default_kind: container
-  mixed: false
+  mixed: true
 topology:
   single_node: true
   multi_node: true
