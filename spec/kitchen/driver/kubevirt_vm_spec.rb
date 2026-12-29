@@ -298,6 +298,12 @@ RSpec.describe Kitchen::Driver::Kubernetes, 'KubeVirt VM nodes' do
        topology: {controller: 'lb', nodes: {'lb' => {}, 'vm-node' => {kind: 'vm', cpus: 1, memory: '1Gi'}}}}
     end
 
+    before do
+      ssh_transport = double('ssh transport')
+      allow(ssh_transport).to receive(:connection).and_yield(connection)
+      allow(driver).to receive(:vm_ssh_transport).and_return(ssh_transport)
+    end
+
     it 'gives the VMI hostname and subdomain for headless-service DNS' do
       driver.create(state)
       expect(vmi['spec']).to include('hostname' => 'vm-node')

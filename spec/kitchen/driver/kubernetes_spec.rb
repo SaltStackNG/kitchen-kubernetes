@@ -478,6 +478,11 @@ RSpec.describe Kitchen::Driver::Kubernetes do
           double('shellout', run_command: nil, error?: false, stdout: JSON.generate(stdout), stderr: '')
         end
         allow(instance.transport).to receive(:connection).and_yield(connection)
+        # VM nodes use an SSH transport for wait_for_guest, not the instance
+        # transport (which is Kubernetes when the controller is a container).
+        ssh_transport = double('ssh transport')
+        allow(ssh_transport).to receive(:connection).and_yield(connection)
+        allow(driver).to receive(:vm_ssh_transport).and_return(ssh_transport)
       end
 
       it 'creates a headless service, pods for containers and VMIs for VMs' do

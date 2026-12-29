@@ -320,14 +320,22 @@ module KitchenKubernetes
       list.reject { |c| c['message'].to_s.empty? }.map { |c| "#{c['type']}: #{c['message']}" }.join('; ')
     end
 
+    # VMs are always reached over SSH, even when the instance transport is
+    # Kubernetes (mixed stand with a container controller).
     def wait_for_guest(connection_state, settings)
-      instance.transport.connection(connection_state) do |conn|
+      vm_ssh_transport.connection(connection_state) do |conn|
         conn.wait_until_ready
         next unless settings['wait_for_cloud_init']
         # Not a readiness gate for errors: only avoids racing apt and users.
         conn.execute('if command -v cloud-init >/dev/null; then ' \
                      'sudo cloud-init status --wait >/dev/null || true; fi')
       end
+    end
+
+    def vm_ssh_transport
+      transport = instance.transport
+      return transport if defined?(Kitchen::Transport::Ssh) && transport.is_a?(Kitchen::Transport::Ssh)
+      @vm_ssh_transport ||= Kitchen::Transport::Ssh.new(kitchen_settings)
     end
 
     # Parsed JSON output of a read-only kubectl command, nil on failure.
