@@ -47,13 +47,23 @@ spec:
     <%- if config[:image_pull_policy] -%>
     imagePullPolicy: <%= config[:image_pull_policy] %>
     <%- end -%>
+    <%- if ssh -%>
+    ports:
+    - name: ssh
+      containerPort: 22
+    <%- end -%>
     <%- if config[:init_system] == 'systemd' -%>
     env:
     - name: container
       value: docker
     command: ["/sbin/init"]
     <%- else -%>
-    command: ["/bin/sh", "-c", "trap 'exit 0' TERM; sleep 2147483647 & wait"]
+    <%- if ssh -%>
+    env:
+    - name: KITCHEN_SSHD
+      value: <%= ssh['sshd_command'].to_json %>
+    <%- end -%>
+    command: <%= default_container_command(ssh).to_json %>
     <%- end -%>
     volumeMounts:
     <%- if chef_install? -%>
@@ -62,6 +72,19 @@ spec:
     <%- end -%>
     - mountPath: /tmp/kitchen
       name: kitchen
+    <%- if ssh -%>
+    # One file each: sshd rejects keys in the world-writable Secret volume directory.
+    - mountPath: <%= KitchenKubernetes::ContainerSsh::AUTHORIZED_KEYS_PATH %>
+      name: kitchen-ssh
+      subPath: authorized_keys
+      readOnly: true
+    <%- if config[:init_system] == 'systemd' -%>
+    - mountPath: <%= KitchenKubernetes::ContainerSsh::SSHD_CONFIG_PATH %>
+      name: kitchen-ssh
+      subPath: kitchen.conf
+      readOnly: true
+    <%- end -%>
+    <%- end -%>
     <%- if config[:init_system] == 'systemd' -%>
     - mountPath: /tmp
       name: systemd-tmp
@@ -84,6 +107,10 @@ spec:
   <%- end -%>
   - name: kitchen
     emptyDir: {}
+  <%- if ssh -%>
+  # 0644: sshd reads the keys as the login user.
+  - <%= {name: 'kitchen-ssh', secret: {secretName: ssh['secret'], defaultMode: 0o644}}.to_json %>
+  <%- end -%>
   <%- if config[:init_system] == 'systemd' -%>
   - name: systemd-tmp
     emptyDir:

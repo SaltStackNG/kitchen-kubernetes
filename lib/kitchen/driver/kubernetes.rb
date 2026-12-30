@@ -24,6 +24,7 @@ require 'kitchen/multinode'
 require 'kitchen/shell_out'
 
 require 'kitchen/transport/kubernetes'
+require 'kitchen-kubernetes/container_ssh'
 require 'kitchen-kubernetes/endpoint'
 require 'kitchen-kubernetes/helper'
 require 'kitchen-kubernetes/kubevirt'
@@ -42,6 +43,7 @@ module Kitchen
       include KitchenKubernetes::Helper
       include Kitchen::Multinode::Mixins::Driver
       include KitchenKubernetes::Kubevirt
+      include KitchenKubernetes::ContainerSsh
 
       kitchen_driver_api_version 2
       multinode_api_version 1
@@ -54,6 +56,8 @@ module Kitchen
       default_config :chef_version, 'latest'
       # Check RBAC permissions with kubectl auth can-i before creating anything.
       default_config :check_permissions, true
+      # Settings of container nodes, see KitchenKubernetes::ContainerSsh::CONTAINER_DEFAULTS.
+      default_config :container, {}
       default_config :context, nil
       # Platform name => image, as a string (container image) or
       # {oci: container image, containerDisk: KubeVirt containerDisk}.
@@ -166,10 +170,33 @@ module Kitchen
         transports
       end
 
+      # Container nodes offer ssh only when they run sshd.
+      def multinode_capabilities
+        return static_capabilities if container_ssh?
+        @capabilities_without_ssh ||= begin
+          data = JSON.parse(JSON.generate(static_capabilities.data))
+          data['access']['container'].delete('ssh')
+          Kitchen::Multinode::Capabilities.from_h(data, plugin_type: 'driver', source: 'kubernetes driver capabilities without container.ssh')
+        end
+      end
+
+      # The shipped capabilities.yml, independent of the configuration.
+      def static_capabilities
+        @static_capabilities ||= Kitchen::Multinode::Capabilities.load(
+          self.class.multinode_capabilities_path, plugin_type: 'driver', plugin: self.class.name
+        )
+      end
+
       # (see Kitchen::Multinode::Mixins::Driver#validate_topology)
       def validate_topology(topology)
+        ssh = container_ssh?
+        default_transport = instance && Kitchen::Util.snake_case(instance.transport.name)
         topology.nodes.flat_map do |node|
           problems = []
+          if !ssh && node_kind(node) == 'container' && (node.transport_name || default_transport) == 'ssh'
+            problems << "node #{node.name}: a container reached with the ssh transport needs sshd in its pod; " \
+                        'set container.ssh: true (or auto), or use the kubernetes transport'
+          end
           if topology.multi_node? && node.name.length > MAX_NODE_NAME
             problems << "node #{node.name}: name must have at most #{MAX_NODE_NAME} characters"
           end
@@ -188,7 +215,7 @@ module Kitchen
           configure_transport(instance)
           # Test containers run as root and usually have no sudo installed;
           # the VM user needs it.
-          if controller_kind == 'container'
+          if controller_kind == 'container' && !(container_ssh? && ssh_container_user != 'root')
             [instance.provisioner, instance.verifier].each do |plugin|
               plugin.send(:config).update(sudo: false) if plugin.send(:config).key?(:sudo)
             end
@@ -266,7 +293,7 @@ module Kitchen
           # provided configuration, so the inherited settings go there too.
           provided.update(inherited)
         elsif defined?(Kitchen::Transport::Ssh) && transport.is_a?(Kitchen::Transport::Ssh) &&
-              config[:replace_ssh_transport] && controller_kind == 'container'
+              config[:replace_ssh_transport] && controller_kind == 'container' && !container_ssh?
           debug('Replacing the ssh transport with kubernetes (set replace_ssh_transport: false to keep ssh)')
           instance.transport = Kitchen::Transport::Kubernetes.new(transport_settings.merge(kitchen_settings))
         end
@@ -280,11 +307,11 @@ module Kitchen
         topology = multinode_topology
         node_kind(topology.controller || topology.nodes.first)
       rescue StandardError
-        multinode_capabilities.default_kind
+        static_capabilities.default_kind
       end
 
       def node_kind(node)
-        node.kind || multinode_capabilities.default_kind
+        node.kind || static_capabilities.default_kind
       end
 
       # Driver settings the Kubernetes transport shares, with the namespace
@@ -394,20 +421,23 @@ module Kitchen
         chef_install? # Validate before creating anything.
         validate_images!
         vm = vm_settings if topology.nodes.any? { |node| node_kind(node) == 'vm' }
+        container = container_settings
+        ssh = container if container_ssh? && topology.nodes.any? { |node| node_kind(node) == 'container' }
         # Lock in our name with randomness and whatever. Kitchen evaluates the
         # pod_name default on every access, so read it once.
         pod_id = config[:pod_name]
-        # The key goes into the cloud-init data, whose size is checked here.
-        prepare_vm_access(state, pod_id, vm) if vm
-        check_permissions!(settings, topology) if config[:check_permissions]
+        # One key for every VM and container of the instance.
+        prepare_vm_access(state, pod_id, vm) if vm || ssh
+        check_permissions!(settings, topology, ssh) if config[:check_permissions]
         namespace =
           if settings['mode'] == 'per_instance'
             ensure_instance_namespace(generate_namespace_name(settings['prefix']), state)
           else
             settings['name']
           end
-        return create_stand(state, topology, namespace) if topology.multi_node?
+        return create_stand(state, topology, namespace, ssh) if topology.multi_node?
         return create_vm_instance(state, pod_id, topology.nodes.first, namespace, vm) if vm
+        return create_ssh_instance(state, pod_id, topology.nodes.first, namespace, ssh) if ssh
         # Render the pod YAML and feed it to kubectl.
         pod_yaml = render_pod(pod_id)
         debug("Creating pod with YAML:\n#{pod_yaml}\n")
@@ -452,26 +482,27 @@ module Kitchen
       # inside a per-instance namespace cannot be checked before it exists.
       #
       # @return [Array<Array(String, String)>] verb and resource pairs
-      def required_permissions(settings, topology)
+      def required_permissions(settings, topology, ssh = nil)
         if settings['mode'] == 'per_instance'
           [%w{create namespaces}, %w{delete namespaces}]
         else
           checks = [%w{create pods}, %w{get pods}, %w{delete pods}, %w{create pods/exec}]
-          checks += [%w{create services}, %w{delete services}] if topology.multi_node?
+          checks += [%w{create services}, %w{delete services}] if topology.multi_node? || (ssh && load_balancer?(ssh))
+          checks += [%w{create secrets}, %w{delete secrets}] if ssh
           if topology.nodes.any? { |node| node_kind(node) == 'vm' }
             checks += [%w{create secrets}, %w{delete secrets},
                        ['create', KitchenKubernetes::Kubevirt::VMI_RESOURCE],
                        ['get', KitchenKubernetes::Kubevirt::VMI_RESOURCE],
                        ['delete', KitchenKubernetes::Kubevirt::VMI_RESOURCE]]
           end
-          checks
+          checks.uniq
         end
       end
 
       # Raise one error listing every missing permission.
-      def check_permissions!(settings, topology)
+      def check_permissions!(settings, topology, ssh = nil)
         namespace = settings['mode'] == 'per_instance' ? nil : settings['name']
-        missing = required_permissions(settings, topology).reject do |verb, resource|
+        missing = required_permissions(settings, topology, ssh).reject do |verb, resource|
           permission?(verb, resource, namespace)
         end
         return if missing.empty?
@@ -615,13 +646,14 @@ module Kitchen
       end
 
       # Render the pod template. Templates can use pod_id, image, labels,
-      # annotations and,
+      # annotations, ssh (container settings plus 'secret', nil without sshd)
+      # and,
       # for multi-node stands, node (topology node), stand_id, service and
       # resources, besides config and instance.
       #
       # @return [String] pod manifest
       def render_pod(pod_id, image: config[:image], node: nil, stand_id: nil, service: nil, resources: nil,
-                     labels: resource_labels, annotations: resource_annotations(system_annotations))
+                     labels: resource_labels, annotations: resource_annotations(system_annotations), ssh: nil)
         tpl = ERB.new(File.read(config[:pod_template]), trim_mode: '-')
         tpl.filename = config[:pod_template]
         tpl.result(binding)
@@ -634,12 +666,13 @@ module Kitchen
       #
       # TODO: network isolation of the stand (NetworkPolicy), see
       # kubernetes_capabilities.yml.
-      def create_stand(state, topology, namespace)
+      def create_stand(state, topology, namespace, ssh = nil)
         stand_id = (state[:kubernetes_stand_id] ||= Array.new(8) { rand(36).to_s(36) }.join)
         service = "kitchen-#{stand_id}"
         resources = (state[:kubernetes_resources] ||= [])
         vm = vm_settings if topology.nodes.any? { |node| node_kind(node) == 'vm' }
         create_resource(state, namespace, "service/#{service}", stand_service_manifest(service, stand_id).to_json)
+        images = {}
         members = topology.nodes.to_h do |node|
           member_id = "#{node.name}-#{stand_id}"
           labels = resource_labels(stand_id: stand_id, node: node.name)
@@ -647,44 +680,71 @@ module Kitchen
             create_vm_stand_node(state, member_id, node, namespace, vm, labels,
                                  hostname: node.name, subdomain: service)
           else
-            image = node.platform == instance.platform.name ? config[:image] : image_for(node.platform)
-            manifest = render_pod(member_id, image: image, node: node, stand_id: stand_id, service: service,
-                                             resources: node_resources(node), labels: labels)
-            debug("Creating pod with YAML:\n#{manifest}\n")
-            create_resource(state, namespace, "pod/#{member_id}", manifest)
+            image = images[node.name] = node.platform == instance.platform.name ? config[:image] : image_for(node.platform)
+            render = {node: node, stand_id: stand_id, service: service, resources: node_resources(node)}
+            if ssh
+              create_ssh_pod(state, member_id, namespace, ssh, labels: labels, image: image, **render)
+            else
+              manifest = render_pod(member_id, image: image, labels: labels, **render)
+              debug("Creating pod with YAML:\n#{manifest}\n")
+              create_resource(state, namespace, "pod/#{member_id}", manifest)
+            end
           end
           [node, member_id]
         end
         # Container pods start in parallel; wait for all of them.
         members.each { |node, id| wait_for_pod(id, namespace) if node_kind(node) == 'container' }
-        # Wait for VM addresses and SSH readiness.
-        vm_addresses = {}
+        # Wait for SSH: VM addresses and readiness, sshd in containers.
+        ssh_hosts = {}
+        vm_ips = {}
         members.each do |node, id|
-          next unless node_kind(node) == 'vm'
-          ip, ssh_host = wait_for_vm_address(id, namespace, vm)
-          wait_for_guest({hostname: ssh_host, username: vm['username'], ssh_key: state[:ssh_key]}, vm)
-          vm_addresses[node.name] = [ip, ssh_host]
-          info("VM #{id} ready at #{ssh_host}")
-        end
-        controller = topology.controller || topology.nodes.first
-        if node_kind(controller) == 'container'
-          state[:pod_id] = members.fetch(controller)
-        else
-          state[:hostname] = vm_addresses.dig(controller.name, 1)
-          state[:username] = vm['username']
+          if node_kind(node) == 'vm'
+            ip, ssh_host = wait_for_vm_address(id, namespace, vm)
+            wait_for_guest({hostname: ssh_host, username: vm['username'], ssh_key: state[:ssh_key]}, vm)
+            vm_ips[node.name] = ip
+            ssh_hosts[node.name] = ssh_host
+            info("VM #{id} ready at #{ssh_host}")
+          elsif ssh
+            ssh_hosts[node.name] = wait_for_container_ssh(id, namespace, ssh, state[:ssh_key], images.fetch(node.name))
+          end
         end
         state[:namespace] = namespace if namespace
         nodes = members.to_h do |node, member_id|
           inv =
             if node_kind(node) == 'vm'
-              ip, ssh_host = vm_addresses.fetch(node.name)
-              vm_inventory_node(node, ip, ssh_host, vm, state[:ssh_key])
+              vm_inventory_node(node, vm_ips.fetch(node.name), ssh_hosts.fetch(node.name), vm, state[:ssh_key])
             else
-              inventory_node(node, member_id, namespace)
+              endpoint = ssh && ssh_endpoint(ssh_hosts.fetch(node.name), ssh['username'], state[:ssh_key])
+              inventory_node(node, member_id, namespace, ssh: endpoint)
             end
           [node.name, inv.merge('internal_address' => "#{node.name}.#{service}")]
         end
         Kitchen::Multinode::Inventory.build(instance: instance.name, nodes: nodes).store(state)
+        # The single-node keys standard plugins use; hostname last: a
+        # half-created instance must not look finished.
+        controller = topology.controller || topology.nodes.first
+        container = node_kind(controller) == 'container'
+        state[:pod_id] = members.fetch(controller) if container
+        return unless ssh_hosts.key?(controller.name)
+        state[:username] = container ? ssh['username'] : vm['username']
+        state[:hostname] = ssh_hosts.fetch(controller.name)
+      end
+
+      # Create a single container node with sshd: Secret, pod (plus a load
+      # balancer Service), then wait for SSH and publish both endpoints.
+      def create_ssh_instance(state, pod_id, node, namespace, settings)
+        state[:kubernetes_resources] ||= []
+        create_ssh_pod(state, pod_id, namespace, settings, labels: resource_labels)
+        wait_for_pod(pod_id, namespace)
+        host = wait_for_container_ssh(pod_id, namespace, settings, state[:ssh_key], config[:image])
+        state[:namespace] = namespace if namespace
+        nodes = {node.name => inventory_node(node, pod_id, namespace,
+                                             ssh: ssh_endpoint(host, settings['username'], state[:ssh_key]))}
+        Kitchen::Multinode::Inventory.build(instance: instance.name, nodes: nodes).store(state)
+        state[:username] = settings['username']
+        state[:pod_id] = pod_id
+        # Set last: a half-created instance must not look finished.
+        state[:hostname] = host
       end
 
       # Create a resource unless state already records it. With output, the
@@ -774,15 +834,14 @@ module Kitchen
         Kitchen::Multinode::Inventory.build(instance: instance.name, nodes: nodes).store(state)
       end
 
-      def inventory_node(node, pod_id, namespace)
-        {
-          'kind' => node.kind || multinode_capabilities.default_kind,
-          'platform' => node.platform,
-          'access' => {
-            KitchenKubernetes::Endpoint::TYPE =>
-              KitchenKubernetes::Endpoint.build(pod: pod_id, namespace: namespace, context: config[:context]),
-          },
+      # A container node: kubernetes_exec, plus ssh when the pod runs sshd.
+      def inventory_node(node, pod_id, namespace, ssh: nil)
+        access = {
+          KitchenKubernetes::Endpoint::TYPE =>
+            KitchenKubernetes::Endpoint.build(pod: pod_id, namespace: namespace, context: config[:context]),
         }
+        access['ssh'] = ssh if ssh
+        {'kind' => node_kind(node), 'platform' => node.platform, 'access' => access}
       end
 
       # Name for a per-instance namespace: <prefix>-<instance>-<random>, with

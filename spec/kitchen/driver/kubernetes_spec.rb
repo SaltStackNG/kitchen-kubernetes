@@ -601,10 +601,10 @@ RSpec.describe Kitchen::Driver::Kubernetes do
     context 'when the ssh transport is kept' do
       let(:driver_config) { {pod_name: 'mypod', replace_ssh_transport: false} }
 
-      it 'is rejected before anything is created because ssh cannot reach the pods' do
+      it 'is rejected before anything is created because ssh cannot reach pods without sshd' do
         instance
         expect(driver).not_to receive(:run_command)
-        expect { driver.create({}) }.to raise_error(Kitchen::UserError, /kubernetes_exec/)
+        expect { driver.create({}) }.to raise_error(Kitchen::UserError, /container.ssh/)
       end
     end
   end

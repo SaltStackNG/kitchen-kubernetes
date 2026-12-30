@@ -1,5 +1,6 @@
 # kitchen-multinode-core capabilities of the Kubernetes driver.
-# Every node is a pod; the default container is reached with kubectl exec.
+# Containers are pods reached with kubectl exec, and over SSH with
+# container.ssh (the driver drops ssh from container access without it).
 schema_version: 1
 plugin_type: driver
 compute:
@@ -28,5 +29,6 @@ storage:
 access:
   container:
     kubernetes_exec: [1]
+    ssh: [1]
   vm:
     ssh: [1]
