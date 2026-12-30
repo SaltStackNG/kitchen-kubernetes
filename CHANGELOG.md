@@ -15,6 +15,16 @@
 * The VM public key and cloud-init user data are passed through Secrets
   (`vm.ssh_key_propagation`: `no_cloud` or `qemu_guest_agent`), without KubeVirt's
   2048 byte limit on inline user data.
+* SSH to container nodes: with `container.ssh` (`true`, or `auto` when the instance
+  keeps the `ssh` transport) the default container runs sshd with the instance key
+  from a Secret, reached through the pod IP or a load balancer Service. Container
+  nodes then publish an `ssh` endpoint next to `kubernetes_exec`, the controller's
+  `hostname`/`username`/`ssh_key` go into the state, and the `ssh` transport is not
+  replaced, so stands of containers and VMs work with one transport. An image without
+  sshd fails create with a clear message.
+* Preflight rejects container nodes behind the `ssh` transport without
+  `container.ssh`, and checks Secret (and, with a load balancer, Service) permissions
+  for it.
 
 ## 2.0.0
 

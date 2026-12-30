@@ -51,6 +51,7 @@ driver:
 * `chef_install` - Add the Chef install init container and volume: `auto` (only for Chef provisioners), `true` or `false`. *(default: auto)*
 * `chef_image` - Docker data image to get the Chef installation from. *(default: chef/chef)*
 * `chef_version` - Version of the Chef data image to use. *(default: latest)*
+* `container` - Settings of container nodes, such as sshd in the pod, see [SSH to container nodes](#ssh-to-container-nodes). *(default: none)*
 * `context` - Kubectl configuration context to use. *(default: current-context)*
 * `image` - Image for the main container of the instance's pod. *(default: from `images`, else based on the platform name and version)*
 * `images` - Images by platform name, as `image:tag` or `{oci: image:tag, containerDisk: image:tag}` (`containerDisk` for KubeVirt VMs, falling back to `quay.io/containerdisks/<name>:<version>`); also used for multi-node nodes with their own `platform`. *(default: none)*
@@ -63,7 +64,7 @@ driver:
 * `pod_name` - Name of the generated pod. *(default: auto-generate)*
 * `pod_ready_timeout` - Seconds to wait for the pod to reach `Running` before failing. *(default: 600)*
 * `pod_template` - Path to the Erb template to create the pod. See [below](#pod). *(default: internal)*
-* `replace_ssh_transport` - Replace Kitchen's default `ssh` transport with the Kubernetes transport. Set to `false` to reach pods over SSH. *(default: true)*
+* `replace_ssh_transport` - Replace Kitchen's default `ssh` transport with the Kubernetes transport. Set to `false` to keep `ssh`, for example to reach pods over SSH (see [SSH to container nodes](#ssh-to-container-nodes)). Never replaced while `container.ssh` is on. *(default: true)*
 * `rsync_command` - Path to the `rsync` command to use. *(default: rsync)*
 * `rsync_image` - Docker image to use for the rsync container in the pod. *(default: kitchenkubernetes/rsync)*
 * `rsync_rsh` - Remote shell command rsync uses to reach the pod. *(default: auto-generated from `kubectl_command` and `context`)*
@@ -243,6 +244,81 @@ platforms:
 As a word of warning, the default `debian` Docker images do not include systemd,
 so you will need to make your own that have it installed if you want to test on
 systemd and Debian.
+
+## SSH to container nodes
+
+Pods are normally reached with `kubectl exec` (the Kubernetes transport). With
+`container.ssh` the driver also runs sshd in the `default` container, so a whole
+stand can use Kitchen's `ssh` transport: for example a container load balancer next
+to VM nodes, where standard provisioners reach the controller over SSH, `verifier:
+multinode` checks every node through the core `ssh` adapter, and nodes need no
+transport of their own.
+
+```yaml
+driver:
+  name: kubernetes
+  namespace: {mode: per_instance}
+  replace_ssh_transport: false
+  container:
+    ssh: auto
+    access: load_balancer
+  topology:
+    controller: lb-1
+    nodes:
+      lb-1: {kind: container}
+      master-1: {kind: vm}
+      worker-1: {kind: vm}
+
+transport:
+  name: ssh
+```
+
+`kitchen create` then, for every container node:
+
+1. uses the instance key of the VMs, `.kitchen/<pod name>.key` (one key per instance;
+   the private key never leaves the runner);
+2. creates a Secret `<pod>-ssh` with the public key and an sshd drop-in;
+3. creates the pod: without an init system its command generates the host keys
+   (`ssh-keygen -A`), creates `/run/sshd` and starts
+   `sshd -D -e -o AuthorizedKeysFile=/etc/kitchen-ssh/authorized_keys
+   -o PermitRootLogin=prohibit-password -o PasswordAuthentication=no` in the
+   background; with `init_system: systemd` the image's ssh service starts sshd, which
+   reads `/etc/ssh/sshd_config.d/kitchen.conf` from the Secret. The key file is
+   mounted on its own (`subPath`), as sshd rejects the world-writable directory of a
+   Secret volume;
+4. with `access: load_balancer`, creates a `LoadBalancer` Service for port 22 owned
+   by the pod;
+5. once the pod runs, checks that the image has sshd (`kubectl exec ... test -x`) and
+   waits for SSH, up to `pod_ready_timeout`.
+
+The inventory offers both endpoints for a container node, `kubernetes_exec` and `ssh`
+(`internal_address` stays `<node>.kitchen-<id>`); each transport takes the first one it
+accepts. When the controller (or single node) is a container, `hostname`, `username`
+and `ssh_key` in the Kitchen state point at it, so `kitchen login`, `kitchen exec`
+(`KITCHEN_NODE=lb-1`) and standard plugins use SSH. `kitchen destroy` deletes the pod,
+its Secret and Service and the key.
+
+| Setting | Default | Meaning |
+|---|---|---|
+| `ssh` | `false` | `true`: run sshd in every container node. `auto`: only when the instance keeps the `ssh` transport, that is `replace_ssh_transport: false` or a controller that is not a container. `false`: pods are reached with `kubectl exec` only, and a container node behind the `ssh` transport is a configuration error |
+| `username` | `root` | user Kitchen logs in as; provisioners and verifiers use `sudo` unless it is `root` |
+| `sshd_command` | `/usr/sbin/sshd` | path of sshd in the image |
+| `access` | `auto` | `pod_ip`, `load_balancer` or `auto`, as for [VMs](#vm-settings) |
+| `service_annotations` | `{}` | annotations of the load balancer Service |
+
+Requirements and caveats:
+
+* The image needs `openssh-server` (sshd at `sshd_command`, `ssh-keygen`) and `test`;
+  an image without sshd fails create with a message saying so. With systemd, the
+  image must enable its ssh service and its `sshd_config` must include
+  `/etc/ssh/sshd_config.d/*.conf` (Debian 11+, Ubuntu 20.04+, RHEL 9+ do).
+* sshd runs as root and switches users. The PodSecurity `restricted` level does not
+  admit such pods; the namespace needs `baseline` or `privileged`. The driver does not
+  change namespace labels; with `mode: per_instance` set them with `namespace.labels`,
+  for example `pod-security.kubernetes.io/enforce: baseline`.
+* The key Secret is mounted with mode `0644`, as sshd reads it as the login user.
+* Permissions: `create` and `delete` on `secrets`, and on `services` with
+  `access: load_balancer`.
 
 ## Multi-node
 
