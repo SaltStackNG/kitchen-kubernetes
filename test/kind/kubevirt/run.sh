@@ -3,8 +3,9 @@
 #   test/kind/kubevirt/run.sh
 #   KEEP_CLUSTER=1 test/kind/kubevirt/run.sh
 #   test/kind/kubevirt/run.sh mixed   # only matching kitchen instances
+#   test/kind/kubevirt/run.sh ssh     # only the SSH to container node tests
 #
-# Needs: kind, kubectl, ssh-keygen, /dev/kvm on the host.
+# Needs: kind, kubectl, docker, ssh-keygen, /dev/kvm on the host.
 set -eu
 cd "$(dirname "$0")"
 CLUSTER=kitchen-k8s
@@ -69,6 +70,35 @@ YAML
 fi
 
 # --- run tests ----------------------------------------------------------
-echo "Running KubeVirt kitchen tests ..."
-KITCHEN_YAML=kitchen.yml bundle exec kitchen test --concurrency 2 --destroy always "$@"
-echo "kubevirt tests ok"
+# Filters naming only SSH to container node tests skip the VM suites.
+ssh_only() { [ -n "$*" ] && echo "$*" | grep -qxE 'ssh|container|stand|no-sshd'; }
+if ! ssh_only "$@"; then
+  echo "Running KubeVirt kitchen tests ..."
+  KITCHEN_YAML=kitchen.yml bundle exec kitchen test --concurrency 2 --destroy always "$@"
+  echo "kubevirt tests ok"
+fi
+
+# --- SSH to container nodes ----------------------------------------------
+SSH_IMAGE=kitchen-kubernetes/sshd-test:debian-12
+if [ -z "$*" ] || ssh_only "$@"; then
+  docker build -q -t "$SSH_IMAGE" ../ssh >/dev/null
+  kind load docker-image "$SSH_IMAGE" --name "$CLUSTER" >/dev/null
+  KUBECONFIG="$KUBECONFIG" KITCHEN_KUBERNETES_CONTEXT="$CTX" KITCHEN_KUBERNETES_SSH_IMAGE="$SSH_IMAGE" \
+    bundle exec rspec ../../../spec/integration -e 'container.ssh'
+  cd ../ssh
+  export KITCHEN_YAML=kitchen.yml
+  # An image without sshd fails create with a clear message.
+  bundle exec kitchen create no-sshd >/dev/null 2>&1 && { echo "no-sshd: create succeeded" >&2; exit 1; }
+  grep -q 'has no sshd at /usr/sbin/sshd' .kitchen/logs/no-sshd-debian-12.log
+  bundle exec kitchen destroy no-sshd >/dev/null
+  echo "no-sshd ok"
+  bundle exec kitchen test container --destroy always
+  bundle exec kitchen create stand
+  # kitchen exec and login reach every node over SSH.
+  test "$(KITCHEN_NODE=lb-1 bundle exec kitchen exec stand -c 'echo "x $(hostname) $(whoami)"' | grep '^ *x ' | tr -s ' ')" = " x lb-1 root"
+  printf 'echo LOGIN $(hostname) $(whoami)\nexit\n' | KITCHEN_NODE=lb-1 bundle exec kitchen login stand 2>&1 | grep -aq 'LOGIN lb-1 root'
+  printf 'echo LOGIN $(hostname) $(whoami)\nexit\n' | KITCHEN_NODE=master-1 bundle exec kitchen login stand 2>&1 | grep -aq 'LOGIN master-1 kitchen'
+  bundle exec kitchen test stand --destroy always
+  test -z "$(ls .kitchen/*.key 2>/dev/null)"
+  echo "container ssh tests ok"
+fi

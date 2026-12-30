@@ -1,0 +1,66 @@
+# SSH to container nodes in kind (KubeVirt and MetalLB must be installed,
+# the sshd test image loaded). See test/kind/kubevirt/run.sh.
+driver:
+  name: kubernetes
+  context: kind-kitchen-k8s
+  namespace: {mode: per_instance}
+  # Keep the ssh transport: container nodes run sshd.
+  replace_ssh_transport: false
+  container:
+    ssh: auto
+    access: load_balancer
+  images:
+    debian-12: {oci: kitchen-kubernetes/sshd-test:debian-12}
+  vm:
+    access: load_balancer
+    memory: 1Gi
+    cpus: 1
+
+transport:
+  name: ssh
+
+provisioner:
+  name: shell
+  script: <%= File.expand_path('../provision.sh', __dir__) %>
+
+platforms:
+- name: debian-12
+
+suites:
+# One pod reached over SSH.
+- name: container
+  verifier:
+    name: shell
+    remote_exec: true
+    command: >-
+      test "$(cat /srv/kitchen/testfile)" = "I am a teapot" &&
+      test "$(whoami)" = root &&
+      echo "verify ok (container over ssh)"
+# A container load balancer and three VMs, all reached over SSH.
+- name: stand
+  driver:
+    topology:
+      controller: lb-1
+      nodes:
+        lb-1: {kind: container}
+        master-1: {kind: vm}
+        worker-1: {kind: vm}
+        worker-2: {kind: vm}
+  verifier:
+    name: multinode
+    delegate:
+      name: shell
+      remote_exec: true
+      command: test "$(hostname)" = "%{node}" && echo "verify ok (%{node})"
+    node_config:
+      # The provisioner runs on the controller.
+      lb-1:
+        command: >-
+          test "$(hostname)" = lb-1 && test "$(whoami)" = root &&
+          test "$(cat /srv/kitchen/testfile)" = "I am a teapot" &&
+          echo "verify ok (lb-1)"
+# An image without sshd must fail create with a clear message.
+- name: no-sshd
+  driver:
+    images:
+      debian-12: {oci: "debian:12"}

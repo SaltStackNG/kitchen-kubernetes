@@ -40,3 +40,31 @@ RSpec.describe Kitchen::Driver::Kubernetes, 'live multi-node contract',
     end
   end
 end
+
+# The same with sshd in the pods and the ssh transport. Runs only when
+# KITCHEN_KUBERNETES_SSH_IMAGE names an image with openssh-server and the
+# cluster has load balancers (test/kind/kubevirt/run.sh sets both).
+RSpec.describe Kitchen::Driver::Kubernetes, 'live multi-node contract with container.ssh',
+               if: ENV['KITCHEN_KUBERNETES_CONTEXT'] && ENV['KITCHEN_KUBERNETES_SSH_IMAGE'] do
+  it_behaves_like 'a kitchen-multinode driver lifecycle' do
+    let(:kitchen_config) do
+      {
+        driver: {
+          name: 'kubernetes',
+          context: ENV['KITCHEN_KUBERNETES_CONTEXT'],
+          namespace: {mode: 'per_instance'},
+          pod_ready_timeout: 300,
+          replace_ssh_transport: false,
+          container: {ssh: true, access: 'load_balancer'},
+          images: {'debian-12' => ENV['KITCHEN_KUBERNETES_SSH_IMAGE']},
+          topology: {controller: 'control', nodes: {'control' => {}, 'node-a' => {}}},
+        },
+        transport: {name: 'ssh'},
+        provisioner: {name: 'dummy'},
+        verifier: {name: 'dummy'},
+        platforms: [{name: 'debian-12'}],
+        suites: [{name: 'contract'}],
+      }
+    end
+  end
+end
