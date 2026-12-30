@@ -236,6 +236,12 @@ module KitchenKubernetes
 
     # SSH Service of one VM, owned by its VMI so it goes away with it.
     def vm_service_manifest(name, owner_uid, settings)
+      owner = {'apiVersion' => 'kubevirt.io/v1', 'kind' => 'VirtualMachineInstance', 'name' => name, 'uid' => owner_uid}
+      ssh_service_manifest(name, owner, {VM_LABEL => name}, settings)
+    end
+
+    # Load balancer Service for port 22 of one VM or pod, owned by it.
+    def ssh_service_manifest(name, owner, selector, settings)
       {
         'apiVersion' => 'v1',
         'kind' => 'Service',
@@ -243,12 +249,11 @@ module KitchenKubernetes
           'name' => name,
           'labels' => resource_labels,
           'annotations' => resource_annotations(stringify(settings['service_annotations'])),
-          'ownerReferences' => [{'apiVersion' => 'kubevirt.io/v1', 'kind' => 'VirtualMachineInstance',
-                                 'name' => name, 'uid' => owner_uid}],
+          'ownerReferences' => [owner],
         },
         'spec' => {
           'type' => 'LoadBalancer',
-          'selector' => {VM_LABEL => name},
+          'selector' => selector,
           'ports' => [{'name' => 'ssh', 'port' => 22, 'targetPort' => 22}],
         },
       }
